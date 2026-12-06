@@ -1,0 +1,238 @@
+"""The fix loop: build an edit, read the quality check, apply the fixes a computer can make, build again.
+
+    <tts>\\.venv\\Scripts\\python.exe agent_edit.py <take.mp4> [--out <folder base>] [--from <an existing edit folder>]
+        [--rounds 3] [--shapes 16x9,9x16] [-- <anything make_edit.py takes: --look, --cut, --pickup, --cam2-lift ...>]
+
+No AI is used here: everything is measured on this PC (qa_edit.py's numbers, <video>_QA.json).
+Each round is its own folder, <base>_r0, <base>_r1, ...: an earlier round is never changed. A round is kept only if the
+check is strictly better than the round before (fewer FAIL, then fewer WARN); otherwise it is renamed ..._dropped
+and its fixes are not tried again. The kept round gets every shape and is copied to <project>\\WATCH with a REVIEW
+file: what was fixed, what was tried and dropped, what is left for a person.
+
+Fixes it makes (never a spoken word: cuts go inside silence only):
+  the two cameras' faces differ in brightness   -> the second camera lifted or lowered to the main one
+  lip sync still over 70 ms in the finished video -> that camera's picture moved by what was measured
+  dead air (a pause over 1.8 s)                 -> the silence trimmed to 0.65 s
+  a shot under 3 s                              -> the pause cut beside it given back
+  a pickup over 2 dB louder or softer than the take -> its level moved by that step
+A change to the cuts is tried on paper first (the plan only, seconds): one that would make a new shot under 3 s is
+dropped without rendering.
+"""
+import argparse, json, os, shutil, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+argv = sys.argv[1:]
+extra = argv[argv.index("--") + 1:] if "--" in argv else []
+argv = argv[:argv.index("--")] if "--" in argv else argv
+ap = argparse.ArgumentParser()
+ap.add_argument("take")
+ap.add_argument("--out", help="folder base; rounds are <base>_r0, _r1 ... (default: <project>\\edit_auto)")
+ap.add_argument("--from", dest="start", help="an edit folder already built with the same settings: used as round 0, not changed except for its check files")
+ap.add_argument("--rounds", type=int, default=3)
+ap.add_argument("--shapes", default="16x9,9x16")
+a = ap.parse_args(argv)
+take = os.path.abspath(a.take)
+base = os.path.splitext(os.path.basename(take))[0]
+project = os.path.dirname(os.path.dirname(take))
+out = os.path.abspath(a.out or os.path.join(project, "edit_auto"))
+shapes = a.shapes.split(",")
+first = shapes[0]
+
+
+def pull(args, name, default=None):
+    """take --name value (or --name=value) out of the make_edit arguments"""
+    for i, v in enumerate(args):
+        if v == name and i + 1 < len(args):
+            val = args[i + 1]; del args[i:i + 2]; return val
+        if v.startswith(name + "="):
+            del args[i]; return v.split("=", 1)[1]
+    return default
+
+
+state = {"cut": [c for c in (pull(extra, "--cut") or "").split(",") if c.strip()],
+         "lift": float(pull(extra, "--cam2-lift", "1.0")), "nopc": [], "late": {}, "pick": {}}
+for n_ in ("--out", "--shapes", "--no-watch", "--plan-only"):
+    if n_ in extra: sys.exit("AGENT %s is set by the loop itself; leave it out" % n_)
+LOG = []                                 # everything decided, in order
+
+
+def say(text):
+    print("AGENT " + text, flush=True); LOG.append(time.strftime("%H:%M:%S ") + text)
+
+
+def make_args(st):
+    args = list(extra)
+    if st["cut"]: args += ["--cut", ",".join(st["cut"])]
+    if abs(st["lift"] - 1.0) > 1e-6: args += ["--cam2-lift", "%.3f" % st["lift"]]
+    if st["nopc"]: args += ["--no-pause-cut=" + ",".join("%.2f" % t for t in st["nopc"])]
+    if st["late"]: args += ["--late-add=" + ",".join("%d=%.3f" % kv for kv in sorted(st["late"].items()))]
+    if st["pick"]: args += ["--pick-gain=" + ",".join("%d=%+.1f" % kv for kv in sorted(st["pick"].items()))]
+    return args
+
+
+def run_make(folder, st, shape_list, plan_only=False):
+    cmd = [sys.executable, os.path.join(HERE, "make_edit.py"), take, "--out", folder, "--shapes", ",".join(shape_list), "--no-watch"] + make_args(st)
+    if plan_only: cmd += ["--plan-only"]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    tail = []
+    for line in p.stdout:
+        tail = (tail + [line.rstrip()])[-30:]
+        if not plan_only and line.startswith(("GRADE", "EDIT wrote", "QA ", "STEP")) and not line.startswith("QA   "): print("  " + line.rstrip()[:200], flush=True)
+    if p.wait() != 0: sys.exit("AGENT the build failed:\n" + "\n".join(tail))
+
+
+MEDIA = (".mp4", ".jpg", ".png", ".wav")
+
+
+def carry(src, dst):
+    """the working files of one round into the next: big media as hard links (no copy, and a link that is written
+    again becomes a new file, so the old round is safe), small files copied. Finished videos and checks stay behind."""
+    for root, dirs, files in os.walk(src):
+        rel = os.path.relpath(root, src)
+        dirs[:] = [d for d in dirs if not d.startswith("qa_")]
+        os.makedirs(os.path.join(dst, rel), exist_ok=True)
+        for f in files:
+            if rel == "." and "_graded_" not in f: continue                       # finished videos, plans, notes, checks
+            if "_voice" in f or f.endswith(("_log.txt", "_segs.json")) or f.startswith("vignette_"): continue
+            s_, d_ = os.path.join(root, f), os.path.join(dst, rel, f)
+            if os.path.exists(d_): continue
+            if f.lower().endswith(MEDIA):
+                try: os.link(s_, d_); continue
+                except OSError: pass
+            shutil.copy2(s_, d_)
+
+
+def files(folder, shape=None):
+    stem = os.path.join(folder, base + "_" + (shape or first))
+    return {"mp4": stem + ".mp4", "qa": stem + "_QA.json", "txt": stem + "_QA.txt", "plan": os.path.join(folder, base + "_edit.json"),
+            "segs": os.path.join(folder, "_build", base + "_" + (shape or first) + "_segs.json")}
+
+
+def check(folder):
+    f = files(folder)
+    if not os.path.exists(f["qa"]):
+        subprocess.run([sys.executable, os.path.join(HERE, "qa_edit.py"), f["mp4"], "--plan", f["plan"]], capture_output=True, text=True)
+    return json.load(open(f["qa"], encoding="utf-8"))
+
+
+score = lambda q: (q["fails"], q["warns"])
+shorts = lambda pl: sum(1 for i, s in enumerate(pl["shots"]) if s["t1"] - s["t0"] < 3.0 and "pick" not in s and i < len(pl["shots"]) - 1)
+
+
+def to_take(e, segs):
+    """a second of the finished video -> (take second, piece number), None inside a pickup"""
+    for n, (kind, s0, s1, i_, gap, e0) in enumerate(segs):
+        if kind == "take" and e0 - 1e-6 <= e <= e0 + (s1 - s0) + 1e-6: return s0 + (e - e0), n
+    return None
+
+
+def propose(q, folder):
+    """the fixes this check asks for: [(key, what it is in plain words, kind, function that changes a state)]"""
+    f = files(folder); pl = json.load(open(f["plan"], encoding="utf-8"))
+    segs = json.load(open(f["segs"]))["segs"] if os.path.exists(f["segs"]) else None
+    acts = []
+    c = q.get("cams")
+    if c and c["off"] and c["b2"] > 0.05:
+        new = round(min(1.4, max(0.8, state["lift"] * c["b1"] / c["b2"])), 3)
+        if abs(new - state["lift"]) > 0.02:
+            acts.append(("lift %.2f" % new, "second camera's brightness x%.2f (faces %.2f and %.2f)" % (new, c["b1"], c["b2"]), "render",
+                         lambda st, new=new: st.update(lift=new)))
+    for cam, late, n, depth in q.get("sync", []):
+        if late is not None and abs(late) > 0.07:
+            def fn(st, cam=cam, late=late): st["late"] = dict(st["late"], **{cam: round(st["late"].get(cam, 0.0) + late, 3)})
+            acts.append(("sync %d %+.0f" % (cam, late * 1000), "camera %d's picture moved %+.0f ms (lip sync in the finished video)" % (cam, late * 1000), "render", fn))
+    for p in q.get("pick", []):
+        if abs(p["step"]) > 2.0:
+            def fn(st, i=p["i"] + 1, d=-p["step"]): st["pick"] = dict(st["pick"], **{i: round(st["pick"].get(i, 0.0) + d, 1)})
+            acts.append(("pick %d %+.1f" % (p["i"] + 1, -p["step"]), "pickup %d's level %+.1f dB" % (p["i"] + 1, -p["step"]), "render", fn))
+    if segs:
+        for e0, e1 in q.get("dead", []):
+            A, B = to_take(e0 + 0.02, segs), to_take(e1 - 0.02, segs)
+            if not A: continue
+            if B and B[1] == A[1]: c0, c1 = A[0] + 0.30, B[0] - 0.35
+            else:                                         # the silence runs into an existing cut: that cut starts earlier
+                kind, s0, s1, i_, gap, es = segs[A[1]]
+                after = e1 - (es + s1 - s0)
+                c0, c1 = A[0] + max(0.10, 0.65 - after), s1
+            if c1 - c0 < 0.3: continue
+            acts.append(("dead %.1f" % A[0], "dead air at %d:%04.1f (%.1f s) trimmed: take %.2f-%.2f cut, silence only" % (e0 // 60, e0 % 60, e1 - e0, c0, c1), "plan",
+                         lambda st, c0=c0, c1=c1: st.update(cut=st["cut"] + ["%.2f-%.2f" % (c0, c1)])))
+        for e0, e1 in q.get("short", []):
+            A, B = to_take(e0 + 0.02, segs), to_take(e1 - 0.02, segs)
+            if not A or not B: continue
+            near = [(c[1] - c[0], c) for c, why in zip(pl["cuts"], pl.get("cut_why", [])) if why == "pause" and (abs(c[1] - A[0]) < 0.1 or abs(c[0] - B[0]) < 0.1)]
+            if not near: continue
+            c = min(near)[1]
+            acts.append(("short %.1f" % A[0], "the %.1f s shot at %d:%04.1f: the pause cut beside it (take %.2f-%.2f) given back" % (e1 - e0, e0 // 60, e0 % 60, c[0], c[1]), "plan",
+                         lambda st, t=(c[0] + c[1]) / 2: st.update(nopc=st["nopc"] + [t])))
+    return acts
+
+
+def clone(st): return json.loads(json.dumps(st), object_hook=lambda d: {(int(k) if k.lstrip("-").isdigit() else k): v for k, v in d.items()})
+
+
+# ---- round 0
+t_start = time.time()
+if a.start:
+    cur = os.path.abspath(a.start); say("round 0 is the existing edit %s" % cur)
+else:
+    cur = out + "_r0"; say("round 0: building %s" % cur); run_make(cur, state, [first])
+q = check(cur)
+say("round 0 check: %d fail, %d warn" % score(q))
+tried, kept, dropped, n = set(), [], [], 0
+while n < a.rounds:
+    acts = [x for x in propose(q, cur) if x[0] not in tried]
+    if not acts:
+        say("nothing left that a computer can fix"); break
+    n += 1
+    nxt = out + "_r%d" % n
+    if os.path.exists(nxt): sys.exit("AGENT %s is already there: give another --out" % nxt)
+    carry(cur, nxt)
+    base_short = shorts(json.load(open(files(cur)["plan"], encoding="utf-8")))
+    trial, chosen = clone(state), []
+    for key, what, kind, fn in acts:
+        tried.add(key)
+        if kind == "plan":                               # on paper first: the plan only
+            t2 = clone(trial); fn(t2); run_make(nxt, t2, [first], plan_only=True)
+            now_short = shorts(json.load(open(files(nxt)["plan"], encoding="utf-8")))
+            ok = now_short < base_short if key.startswith("short") else now_short <= base_short
+            if not ok:
+                say("round %d, not done: %s (it would leave %d shot(s) under 3 s)" % (n, what, now_short)); dropped.append(what + " (would make a shot under 3 s)"); continue
+            base_short = now_short
+        fn(trial); chosen.append(what); say("round %d, trying: %s" % (n, what))
+    if not chosen:
+        os.rename(nxt, nxt + "_dropped"); say("round %d: no fix survived the plan check" % n); continue
+    run_make(nxt, trial, [first])
+    q2 = check(nxt)
+    say("round %d check: %d fail, %d warn (before: %d fail, %d warn)" % (n, q2["fails"], q2["warns"], q["fails"], q["warns"]))
+    if score(q2) < score(q):
+        state, cur, q = trial, nxt, q2; kept += chosen; say("round %d kept" % n)
+    else:
+        os.rename(nxt, nxt + "_dropped"); dropped += [c + " (the check was no better)" for c in chosen]; say("round %d dropped: the check was no better" % n)
+
+# ---- the kept round: every shape, then WATCH
+final = cur
+if a.start and cur == os.path.abspath(a.start): say("no round beat the edit it started from: %s stays the one to watch" % cur)
+else:
+    rest = [s for s in shapes if not os.path.exists(files(final, s)["mp4"])]
+    if rest:
+        say("building %s of the kept round" % ", ".join(rest)); run_make(final, state, rest)
+left = [r for r in q["results"] if r[0] in ("FAIL", "WARN")]
+watch = os.path.join(os.path.dirname(final), "WATCH"); os.makedirs(watch, exist_ok=True)
+ver = os.path.basename(final); ver = ver[5:] if ver.startswith("edit_") else ver
+for s in shapes:
+    f = files(final, s)
+    if not os.path.exists(f["mp4"]): continue
+    kind = "TALL (phone)" if s == "9x16" else "WIDE (YouTube)"
+    shutil.copy2(f["mp4"], os.path.join(watch, "%s %s - %s.mp4" % (ver, kind, base)))
+    if os.path.exists(f["mp4"][:-4] + ".srt"): shutil.copy2(f["mp4"][:-4] + ".srt", os.path.join(watch, "%s %s - %s.srt" % (ver, kind, base)))
+review = ["REVIEW of %s (%s)" % (base, ver), "", "The check now: %d fail, %d warn. No AI was used; everything here was measured on this PC." % score(q), "",
+          "Fixed by the loop:"] + (["  " + k for k in kept] or ["  nothing"]) + ["", "Tried and dropped:"] + (["  " + d for d in dropped] or ["  nothing"]) + \
+         ["", "Left for a person (the check's own lines):"] + (["  %s  %s" % tuple(r) for r in left] or ["  nothing"]) + \
+         ["", "To build this edit again by hand: make_edit.py \"%s\" %s" % (take, " ".join('"%s"' % v if " " in v else v for v in make_args(state))),
+          "", "The check cannot hear or judge a performance. Watch it once."]
+open(os.path.join(watch, "%s REVIEW - %s.txt" % (ver, base)), "w", encoding="utf-8").write("\n".join(review) + "\n")
+json.dump({"take": take, "final": final, "state": state, "kept": kept, "dropped": dropped, "log": LOG, "seconds": round(time.time() - t_start)},
+          open(os.path.join(final, "agent_log.json"), "w", encoding="utf-8"), indent=1)
+say("done in %.0f min: %s (%d fail, %d warn). Watch folder: %s" % ((time.time() - t_start) / 60, final, q["fails"], q["warns"], watch))
+print("\n".join(review))

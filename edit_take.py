@@ -152,6 +152,9 @@ ap.add_argument("--vignette", help="amount,feather like the Look sliders (-50,50
 ap.add_argument("--picture", help="the picture to cut (e.g. the graded take); the sound still comes from --take")
 ap.add_argument("--picture2", help="the second camera's picture (e.g. graded); default: the plan's cam2 file as recorded")
 ap.add_argument("--pick-picture", action="append", default=[], help="the plan's pickups' pictures, in order (e.g. graded); default: each pickup's file as recorded")
+ap.add_argument("--voice", help="a finished voice track to use instead of the one made here (fixed in another program from "
+                "handoff\<name>_voice_raw.wav or _mastered.wav): same length as the edit, used as it is")
+ap.add_argument("--pick-gain", default="", help="1=+1.5,2=-2: dB added to a pickup's matched level (the fix loop: the level step the check measured)")
 ap.add_argument("--fade", type=float, default=0.08, help="audio fade at each cut, seconds")
 ap.add_argument("--cut", help="stretches to remove, in take seconds: 45.6-51.1[,70.2-71.0] (jump cuts, short audio fades)")
 ap.add_argument("--crop", help="x,y,w in take pixels: the 16:9 window to keep (height = w*9/16), enlarged to full frame")
@@ -249,6 +252,7 @@ for kind, s0, s1, i_, gap in segs:
     near = np.concatenate([x[max(0, int((gap[0] - 8) * FS)):int(gap[0] * FS)], x[int(gap[1] * FS):int((gap[1] + 8) * FS)]])
     la, lb = speech_db(near), speech_db(pc)
     g = min(12.0, max(-12.0, la - lb)) if la is not None and lb is not None else 0.0
+    g += {int(p.split("=")[0]) - 1: float(p.split("=")[1]) for p in a.pick_gain.split(",") if "=" in p}.get(i_, 0.0)
     pieces.append(pc * 10 ** (g / 20))
     PICK_NOTE.append("pickup %d: %.2f s from %s, level %+.1f dB to match the take" % (i_ + 1, s1 - s0, os.path.basename(PK[i_]["file"]), g))
     print("EDIT sound " + PICK_NOTE[-1])
@@ -263,6 +267,9 @@ x[:nf] *= ramp
 tail = max(nf, int(min(a.hold, 0.6) * FS)) if a.end >= last_word else nf      # gentle fade over the closing hold
 tail = min(tail, len(x))
 x[-tail:] *= np.linspace(1, 0, tail) ** 2
+voice_raw = os.path.join(build, name + "_voice_raw.wav")       # the cut as recorded, before any processing (the hand-off)
+w = wave.open(voice_raw, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
+w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
 before = loudness(x, FS)
 y = limit(x * 10 ** ((a.lufs - before) / 20), FS)
 for _ in range(2):
@@ -287,6 +294,13 @@ if a.clean:
     print("EDIT " + (r.stdout.strip() or r.stderr.strip()[-300:]))
     if r.returncode == 0:
         voice = cleaned
+if a.voice:
+    given = mixdown(os.path.abspath(a.voice), os.path.join(build, "_given_voice.wav"), FS, mono=True)
+    os.remove(os.path.join(build, "_given_voice.wav"))
+    if abs(len(given) - len(y)) > 0.15 * FS:
+        sys.exit("EDIT --voice is %.2f s long, the edit is %.2f s: it must be the same cut (start from handoff\%s_voice_raw.wav)" % (len(given) / FS, len(y) / FS, name))
+    voice = os.path.abspath(a.voice)
+    print("EDIT sound: using the voice track given (%s), as it is" % os.path.basename(voice))
 print("EDIT audio %.1f s, loudness %.1f -> %.1f LUFS, peak %.1f dBFS" % (len(y) / FS, before, after, 20 * np.log10(np.abs(y).max())))
 
 # ------------------------------------------------------------------ picture
@@ -356,6 +370,14 @@ C2 = plan.get("cam2") if plan else None
 src2 = (os.path.abspath(a.picture2) if a.picture2 else C2["file"]) if C2 else None
 if C2 and int(round(C2["fps"])) != fps:
     print("EDIT warning: the second camera recorded %g frames a second, the main one %d: its shots may drift" % (C2["fps"], fps))
+PARTS = []                                             # every piece of picture as placed, for export_timeline.py
+def note_part(kind, st_, raw_file, shown, in_f, n_f, sh_, s_=1.0, cx=None, cy=None, W_=None, H_=None):
+    W_, H_ = W_ or TW, H_ or TH
+    PARTS.append({"kind": kind, "src": os.path.abspath(raw_file), "graded": os.path.abspath(shown) if os.path.abspath(shown) != os.path.abspath(raw_file) else None,
+                  "in": int(in_f), "n": int(n_f), "rec": int(cursor - 1), "frames": int(st_.frame_duration), "size": sh_["size"] if sh_ else "",
+                  "scale": float(s_), "cx": float(W_ / 2 if cx is None else cx), "cy": float(H_ / 2 if cy is None else cy), "W": int(W_), "H": int(H_)})
+
+
 raw2, all2 = [], []                                    # second-camera strips: cut as recorded (no look applied), and all of them
 for k0, k1, sh, pi in parts:                           # one strip per piece, butted together (jump cuts, punch-ins)
     f0, f1 = int(round(k0 * fps)), int(round(k1 * fps))
@@ -374,6 +396,7 @@ for k0, k1, sh, pi in parts:                           # one strip per piece, bu
         st.transform.offset_y = (cy - Hp / 2) * s_
         if srcp == pk["file"]: raw2.append(st)             # as recorded beside a graded take: the plain lift, like an ungraded second camera
         print("EDIT shot %6.2f-%6.2f %-6s x%.2f  pickup %d" % (k0, k1, sh["size"], s_, pi + 1))
+        note_part("pick", st, pk["file"], srcp, g0, f1 - f0, sh, s_, cx, cy, Wp, Hp)
         strips.append(st); cursor += f1 - f0
         continue
     two = bool(sh and sh.get("cam") == 2 and C2 and os.path.exists(src2))
@@ -391,6 +414,7 @@ for k0, k1, sh, pi in parts:                           # one strip per piece, bu
         if not a.picture2: raw2.append(st)
         all2.append(st)
         print("EDIT shot %6.2f-%6.2f %-6s x%.2f  camera 2" % (k0, k1, sh["size"], s_))
+        note_part("cam2", st, C2["file"], src2, g0, f1 - f0, sh, s_, cx, cy, W2, H2)
         strips.append(st); cursor += f1 - f0
         continue
     # the picture may sit behind the sound in the recording (plan "picture_late", from the lips): show later frames
@@ -404,6 +428,8 @@ for k0, k1, sh, pi in parts:                           # one strip per piece, bu
         st.transform.offset_x = -(cx - TW / 2) * s_
         st.transform.offset_y = (cy - TH / 2) * s_                 # Blender's y points up
         print("EDIT shot %6.2f-%6.2f %-6s x%.2f" % (k0, k1, sh["size"], s_))
+        note_part("take", st, take, src, max(0, p0), f1 - f0, sh, s_, cx, cy)
+    else: note_part("take", st, take, src, max(0, p0), f1 - f0, None)
     strips.append(st); cursor += f1 - f0
 total_frames = cursor - 1
 if a.vignette:
@@ -460,7 +486,7 @@ SEG_E, _e = [], 0.0                                   # each piece with the edit
 for kind, s0, s1, i_, gap in segs:
     SEG_E.append((kind, s0, s1, i_, gap, _e)); _e += s1 - s0
 TOTAL = _e
-json.dump({"start": a.start, "total": TOTAL, "segs": [[k_, s0, s1, i_, list(g_) if g_ else None, e0] for k_, s0, s1, i_, g_, e0 in SEG_E], "notes": PICK_NOTE},
+json.dump({"fps": fps, "frame": [OW, OH], "parts": PARTS, "voice": voice, "voice_raw": voice_raw, "start": a.start, "total": TOTAL, "segs": [[k_, s0, s1, i_, list(g_) if g_ else None, e0] for k_, s0, s1, i_, g_, e0 in SEG_E], "notes": PICK_NOTE},
           open(os.path.join(build, name + "_segs.json"), "w"))
 
 

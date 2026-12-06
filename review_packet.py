@@ -1,0 +1,206 @@
+"""The review packet: everything an independent reviewer needs to judge an edit, as plain files any AI (or person)
+can read. Made on this PC from measurements; no AI is called here.
+
+    python review_packet.py make  <edit folder> [--take <name>] [--shape 16x9] [--round 1] [--sheet-width 1100]
+    python review_packet.py check <edit folder>\\review\\round_1          (are the findings files valid?)
+
+make writes <edit>\\review\\round_N\\:
+  facts.json        the check's results and numbers, every shot and cut in the video's own time, captions, where the
+                    script and the speech differ, level and pause per caption, lip sync, the look's sliders
+  transcript.txt    the captions with times, for reading
+  house_rules.md    what the owner has already decided: reviewers must not raise these again
+  evidence\\         pages of the check's sheet (every shot's middle frame, then every cut before | after), sized down
+  briefs\\<role>.md  one per expert: who they are, what to read, what to send back
+  PASTE_<role>.md   the same as one block to paste into any chat app (Claude, ChatGPT, Copilot), for the experts
+                    that read text only; the picture experts also need the evidence pages attached
+  findings_schema.json, and it expects findings_<role>.json back from each expert
+It prints what a review would send (characters, pictures, a rough token count) before anything is sent anywhere.
+
+The experts: showrunner, copy-editor, sound-engineer (text only), picture-editor, colorist (text and the evidence pages),
+qa (text, the pages, and the other experts' findings: the last word). Their briefs are the .md files in experts\\ (or
+.claude\\agents\\); add or remove a file to change the panel.
+"""
+import argparse, glob, json, os, re, sys, wave
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROLES = [("showrunner", "studio-producer", "text"), ("copy-editor", "copy-editor", "text"), ("sound-engineer", "sound-engineer", "text"),
+         ("picture-editor", "picture-editor", "pictures"), ("colorist", "colorist", "pictures"), ("qa", "qa-reviewer", "pictures")]
+ACTIONS = {   # the only things the editor can do with a finding; "words" marks the ones that need the owner's yes
+    "none": {}, "trim_pause": {"t": "second in the video inside the silence"}, "uncut": {"t": "second in the video of the cut to give back"},
+    "shot_size": {"t": "second inside the shot", "size": "wide|medium|close"}, "shot_camera": {"t": "second inside the shot", "camera": "1|2"},
+    "move_shot_change": {"t": "second of the change now", "to": "second it should be at"},
+    "caption_break": {"t": "second the caption shows", "text": "the same words with \\n where the line should break"},
+    "caption_time": {"t": "second the caption shows now", "t0": "new start", "t1": "new end"},
+    "look_tweak": {"slider": "a look slider's name", "value": "number"}, "cam2_tweak": {"slider": "a look slider's name", "value": "number"},
+    "gain_span": {"t0": "second", "t1": "second", "db": "decibels"},
+    "cut": {"t0": "second", "t1": "second", "words": True}, "caption_text": {"t": "second the caption shows", "text": "the corrected words", "words": True},
+    "pickup_needed": {"t0": "second", "t1": "second", "words": True}}
+SCHEMA = {"verdict": "ship | first_pass | no", "summary": "two sentences at most",
+          "findings": [{"severity": "fail | warn | note", "t0": "second in the video", "t1": "second in the video (same as t0 for a moment)",
+                        "what": "what is wrong, in one or two plain sentences", "evidence": "the fact or page you saw it in",
+                        "source_limit": "true when no software fix exists (camera, room, performance)",
+                        "action": {"type": "one of: " + ", ".join(ACTIONS), "...": "that action's fields"}}]}
+mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
+
+
+def check(folder):
+    bad = 0
+    for role, _, _ in ROLES:
+        p = os.path.join(folder, "findings_%s.json" % role)
+        if not os.path.exists(p): print("CHECK %-15s no findings file yet" % role); continue
+        try:
+            raw = open(p, encoding="utf-8-sig").read()
+            m = re.search(r"\{.*\}", raw, re.S)                    # a chat app may wrap the JSON in words or a code fence
+            d = json.loads(m.group(0)); errs = []
+            if d.get("verdict") not in ("ship", "first_pass", "no"): errs.append("verdict must be ship, first_pass or no")
+            for n, f in enumerate(d.get("findings", [])):
+                if f.get("severity") not in ("fail", "warn", "note"): errs.append("finding %d: severity" % (n + 1))
+                if not isinstance(f.get("t0"), (int, float)): errs.append("finding %d: t0 must be a number of seconds" % (n + 1))
+                act = f.get("action") or {"type": "none"}
+                if act.get("type") not in ACTIONS: errs.append("finding %d: action type \"%s\" is not one the editor can do" % (n + 1, act.get("type")))
+                else:
+                    miss = [k for k in ACTIONS[act["type"]] if k != "words" and k not in act]
+                    if miss: errs.append("finding %d: action %s is missing %s" % (n + 1, act["type"], ", ".join(miss)))
+        except (ValueError, AttributeError) as e: errs = ["not JSON: %s" % e]; d = {}
+        bad += bool(errs)
+        print("CHECK %-15s %s" % (role, "; ".join(errs) if errs else "ok: %s, %d finding(s)" % (d.get("verdict"), len(d.get("findings", [])))))
+    return bad
+
+
+if len(sys.argv) > 2 and sys.argv[1] == "check": sys.exit(2 if check(os.path.abspath(sys.argv[2])) else 0)
+ap = argparse.ArgumentParser()
+ap.add_argument("cmd", choices=["make"]); ap.add_argument("edit"); ap.add_argument("--take"); ap.add_argument("--shape", default="16x9")
+ap.add_argument("--round", type=int, default=1); ap.add_argument("--sheet-width", type=int, default=1100)
+a = ap.parse_args()
+edit = os.path.abspath(a.edit)
+cands = glob.glob(os.path.join(edit, (a.take or "*") + "_" + a.shape + "_QA.json"))
+if len(cands) != 1: sys.exit("PACKET wanted one checked %s video in %s, found %d (build it with make_edit.py, or give --take)" % (a.shape, edit, len(cands)))
+name = os.path.basename(cands[0])[:-len("_QA.json")]; base = name[:-len(a.shape) - 1]
+Q = json.load(open(cands[0], encoding="utf-8"))
+pl = json.load(open(os.path.join(edit, base + "_edit.json"), encoding="utf-8"))
+sj = os.path.join(edit, "_build", name + "_segs.json")
+S = json.load(open(sj)) if os.path.exists(sj) else None
+segs = S["segs"] if S else None
+PKS = pl.get("pickups", [])
+
+
+def et(t):
+    """take second -> second in the video"""
+    if not segs: return t - pl["start"] - sum(min(c1, t) - c0 for c0, c1 in pl.get("cuts", []) if c0 < t)
+    for kind, s0, s1, i_, gap, e0 in segs:
+        if kind == "take":
+            if t < s0: return e0
+            if t <= s1: return e0 + t - s0
+        elif gap[0] < t < gap[1]: return e0 + (t - gap[0]) / max(1e-6, gap[1] - gap[0]) * (s1 - s0)
+    return segs[-1][5] + segs[-1][2] - segs[-1][1]
+
+
+out = os.path.join(edit, "review", "round_%d" % a.round)
+for d in ("evidence", "briefs"): os.makedirs(os.path.join(out, d), exist_ok=True)
+
+# ---- facts
+shots = []
+for n, s in enumerate(pl["shots"]):
+    if "pick" in s:
+        g = next((g for g in (segs or []) if g[0] == "pick" and g[3] == s["pick"]), None)
+        e0, e1 = (g[5], g[5] + g[2] - g[1]) if g else (et(s["t0"]), et(s["t0"]))
+    else: e0, e1 = et(s["t0"]), et(s["t1"])
+    shots.append({"n": n + 1, "t0": round(e0, 2), "t1": round(e1, 2), "seconds": round(e1 - e0, 1), "size": s["size"],
+                  "source": "pickup" if "pick" in s else "camera %d" % s.get("cam", 1), "starts_because": s.get("why", "")})
+cuts = [{"t": round(et(c[0]), 2), "removed_seconds": round(c[1] - c[0], 2), "why": w} for c, w in zip(pl.get("cuts", []), pl.get("cut_why", []))]
+secs = lambda t: (lambda h, m_, s: int(h) * 3600 + int(m_) * 60 + float(s))(*t.strip().replace(",", ".").split(":"))
+caps = []
+srt = os.path.join(edit, name + ".srt")
+if not os.path.exists(srt): srt = os.path.join(edit, base + "_16x9.srt")
+if os.path.exists(srt):
+    for b in re.split(r"\n\s*\n", open(srt, encoding="utf-8").read().strip()):
+        ls = b.strip().splitlines()
+        if len(ls) >= 3 and "-->" in ls[1]:
+            t0, t1 = [secs(v) for v in ls[1].split("-->")]; caps.append({"t0": round(t0, 2), "t1": round(t1, 2), "lines": ls[2:]})
+# the voice under each caption: how loud, and the silence before it
+voice = S.get("voice") if S else None
+if voice and os.path.exists(voice) and caps:
+    import numpy as np
+    w = wave.open(voice); x = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768; fs = w.getframerate(); ch = w.getnchannels(); w.close()
+    if ch > 1: x = x.reshape(-1, ch).mean(axis=1)
+    n10 = fs // 100; db = 20 * np.log10(np.sqrt((x[:len(x) // n10 * n10].reshape(-1, n10) ** 2).mean(axis=1)) + 1e-7)
+    floor, top = np.percentile(db, 5), np.percentile(db, 95); on = db > floor + 0.35 * (top - floor)
+    for c in caps:
+        v = db[int(c["t0"] * 100):int(c["t1"] * 100)]
+        if len(v) >= 10: c["level_db"] = round(float(np.percentile(v, 85) - top), 1)       # against the video's own loud speech: 0 is normal, -6 is a soft line
+        k = int(c["t0"] * 100); j = k
+        while j > 0 and not on[min(j, len(on) - 1)]: j -= 1
+        if (k - j) >= 80: c["silence_before"] = round((k - j) / 100.0, 2)
+diffs = []
+notes = os.path.join(edit, base + "_notes.txt")
+if os.path.exists(notes):
+    for ln in open(notes, encoding="utf-8"):
+        m = re.match(r'\s+([\d.]+)\s+script "(.*)"\s+->\s+heard "(.*)"', ln)
+        if m: diffs.append({"t": round(et(float(m.group(1))), 2), "script": m.group(2), "heard_by_whisper": m.group(3)})
+look = {}
+for g in glob.glob(os.path.join(edit, base + "_graded_*.mp4.json")):
+    try: look = json.load(open(g, encoding="utf-8")).get("look", {})
+    except ValueError: pass
+facts = {"video": name + ".mp4", "length_seconds": round(Q.get("length", 0), 1), "frame": S["frame"] if S else None,
+         "times": "every time here is seconds from the start of the finished video",
+         "check": {"fails": Q["fails"], "warns": Q["warns"], "lines": Q["results"]},
+         "lip_sync": pl.get("sync", []), "shots": shots, "cuts": cuts,
+         "pickups": [{"t0": s["t0"], "t1": s["t1"]} for s in shots if s["source"] == "pickup"],
+         "captions": caps, "script_vs_speech": diffs,
+         "script_vs_speech_note": "Whisper's hearing is imperfect: a difference is a place to doubt, not a proven mistake",
+         "look_sliders": look, "second_camera": {k: pl["cam2"][k] for k in ("gain", "sat", "spans_from") if k in pl.get("cam2", {})} if pl.get("cam2") else None}
+json.dump(facts, open(os.path.join(out, "facts.json"), "w", encoding="utf-8"), indent=1)
+open(os.path.join(out, "transcript.txt"), "w", encoding="utf-8").write(
+    "\n".join("[%s] %s" % (mmss(c["t0"]), " / ".join(c["lines"])) for c in caps) + "\n")
+json.dump({"reply_with_exactly_this_shape": SCHEMA, "actions": ACTIONS}, open(os.path.join(out, "findings_schema.json"), "w", encoding="utf-8"), indent=1)
+
+# ---- house rules: the editor's own, then the project's (beside the takes folder), then this edit's
+rules = []
+for p in (os.path.join(HERE, "house_rules.md"), os.path.join(os.path.dirname(edit), "house_rules.md"), os.path.join(edit, "house_rules.md")):
+    if os.path.exists(p): rules.append(open(p, encoding="utf-8").read().strip())
+rules_text = "\n\n".join(rules) or "No house rules were given."
+open(os.path.join(out, "house_rules.md"), "w", encoding="utf-8").write(rules_text + "\n")
+
+# ---- evidence: the check's sheet in pages a model can read
+pages = []
+sheet = os.path.join(edit, name + "_QA.jpg")
+if os.path.exists(sheet):
+    from PIL import Image
+    im = Image.open(sheet).convert("RGB"); k = a.sheet_width / im.size[0]
+    im = im.resize((a.sheet_width, int(im.size[1] * k)), Image.LANCZOS)
+    page_h = int(a.sheet_width * 0.9)
+    for n, y in enumerate(range(0, im.size[1], page_h)):
+        p = os.path.join(out, "evidence", "sheet_page_%02d.jpg" % (n + 1)); im.crop((0, y, im.size[0], min(im.size[1], y + page_h))).save(p, quality=80); pages.append(p)
+
+# ---- briefs
+def role_text(fname):
+    for d in (os.path.join(HERE, "experts"), os.path.join(HERE, ".claude", "agents")):
+        p = os.path.join(d, fname + ".md")
+        if os.path.exists(p): return re.sub(r"^---.*?---\s*", "", open(p, encoding="utf-8").read(), flags=re.S).strip()
+    return "You review this video as the %s." % fname
+
+
+total_chars, total_imgs = 0, 0
+facts_text = json.dumps(facts, separators=(",", ":"))
+for role, fname, tier in ROLES:
+    has = ["facts.json (the measurements; trust them over your impression)", "transcript.txt", "house_rules.md (settled: do not raise these)"]
+    if tier == "pictures" and pages: has.append("evidence\\sheet_page_NN.jpg (%d pages: every shot's middle frame with its numbers, then every cut as before | after)" % len(pages))
+    if role == "qa": has.append("findings_<role>.json from the other experts, when they are there: confirm, overrule or add, and give the final verdict")
+    body = ("%s\n\n## This review\nYou are one of several independent reviewers. You did not make this video. Judge the work, never the speaker's performance "
+            "unless a line is unusable.\nYou cannot play the video or hear it: you have measurements%s. Say so when a judgement would need eyes or ears on the real thing.\n\n"
+            "You have:\n%s\n\n## House rules\n%s\n\n## What to send back\nOnly a JSON object, nothing before or after it, in this shape:\n%s\n\n"
+            "Rules for it:\n- Times are seconds in the finished video.\n- One finding per fault. No praise. Nothing the house rules settle.\n"
+            "- action.type must be one of the editor's actions, with its fields:\n%s\n- Use \"none\" when no listed action fixes it, and say what would in \"what\".\n"
+            "- Mark source_limit true when the camera, the room or the read is the cause and software cannot fix it.\n"
+            "- Save your reply as findings_%s.json in this folder.\n") % (
+                role_text(fname), " and still frames" if tier == "pictures" and pages else " only", "\n".join("- " + h for h in has), rules_text,
+                json.dumps(SCHEMA, indent=1), "\n".join("  - %s: %s%s" % (k, ", ".join(x for x in v if x != "words") or "no fields", "  (needs the owner's yes)" if v.get("words") else "") for k, v in ACTIONS.items()), role)
+    open(os.path.join(out, "briefs", role + ".md"), "w", encoding="utf-8").write(body)
+    paste = body + "\n\n## facts.json\n" + facts_text + "\n"
+    open(os.path.join(out, "PASTE_%s.md" % role), "w", encoding="utf-8").write(paste)
+    n_img = len(pages) if tier == "pictures" else 0
+    total_chars += len(paste); total_imgs += n_img
+    print("PACKET %-15s %6d characters%s  (about %d tokens)" % (role, len(paste), ", %d pictures" % n_img if n_img else "", len(paste) // 4 + n_img * int(a.sheet_width * a.sheet_width * 0.9 / 750)))
+print("PACKET all six: about %d tokens in. Text-only experts alone: about %d." % (
+    total_chars // 4 + total_imgs * int(a.sheet_width * a.sheet_width * 0.9 / 750), sum(len(open(os.path.join(out, "PASTE_%s.md" % r), encoding="utf-8").read()) for r, _, t in ROLES if t == "text") // 4))
+print("PACKET wrote", out)

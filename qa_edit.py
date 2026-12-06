@@ -36,6 +36,7 @@ blender = next((c for c in (os.environ.get("TELEPROMPTER_BLENDER", ""),
 if not blender: sys.exit("QA Blender not found (set TELEPROMPTER_BLENDER)")
 
 results = []                       # (level, text)
+Q = {}                             # the numbers behind the lines, for the fix loop (agent_edit.py): <video>_QA.json
 def say(level, text): results.append((level, text))
 mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
 
@@ -165,6 +166,7 @@ if plan and shots:
                         "--out", rj, "--sheet", os.path.join(folder, "%s_lips_cam%d.jpg" % (name, cam))], capture_output=True, text=True)
         try: r = json.load(open(rj, encoding="utf-8")); sync.append((cam, r["late"] if r["depth"] >= 2.5 else None, r["words"], r["depth"]))
         except (OSError, ValueError, KeyError): sync.append((cam, None, 0, 0.0))
+    Q["sync"] = [[c_, l_, n_, d_] for c_, l_, n_, d_ in sync]
     for cam, late, n, depth in sync:
         if late is None: say("WARN", "lip sync on camera %d could not be measured (%d words, clarity %.1f): watch it" % (cam, n, depth))
         else: say("FAIL" if abs(late) > 0.12 else "WARN" if abs(late) > 0.07 else "PASS",
@@ -179,6 +181,7 @@ if shots:
     say("INFO", "shots: average %.1f s, shortest %.1f s, longest %.1f s" % (np.mean(lens), min(lens), max(lens)))
     short = [(i, s) for i, s in enumerate(shots) if s[1] - s[0] < 3.0 and i < len(shots) - 1 and picks[i] is None]   # a pickup is as long as its words
     for i, s in short: bad.add(i)
+    Q["short"] = [[s[0], s[1]] for _, s in short]
     say("FAIL" if short else "PASS", "no shot under 3 s" if not short else "shots under 3 s at " + ", ".join(mmss(s[0]) for _, s in short))
     brisk = [s for i, s in enumerate(shots) if 3.0 <= s[1] - s[0] < 4.0 and s[2] == 1 and i < len(shots) - 1 and picks[i] is None]
     if brisk: say("WARN", "main-camera shots under 4 s (choppy) at " + ", ".join(mmss(s[0]) for s in brisk))
@@ -216,6 +219,7 @@ if seen:
             b1, b2 = np.median([d["skin"] for d in c1]), np.median([d["skin"] for d in c2])
             r1, r2 = np.median([d["rb"] for d in c1]), np.median([d["rb"] for d in c2])
             off = abs(b1 - b2) > 0.07; col = abs(r1 / r2 - 1) > 0.10
+            Q["cams"] = {"b1": float(b1), "b2": float(b2), "off": bool(off)}
             say("FAIL" if off else "PASS", "the two cameras' faces match in brightness (%.2f and %.2f)" % (b1, b2) if not off
                 else "the two cameras' faces differ in brightness: camera 1 %.2f, camera 2 %.2f" % (b1, b2))
             say("FAIL" if abs(r1 / r2 - 1) > 0.25 else "WARN" if col else "PASS",
@@ -291,6 +295,7 @@ if len(x) > FS:
         i = j
     longest = max(quiet, key=lambda q: q[1] - q[0]) if quiet else (0, 0)
     dead = [q for q in quiet if q[1] - q[0] > 1.8]
+    Q["dead"] = [[float(q[0]), float(q[1])] for q in dead]
     # a pause held for effect can run two seconds; past 2.5 s nobody is holding it
     say("FAIL" if longest[1] - longest[0] > 2.5 else "WARN" if dead else "PASS", "no dead air (longest pause %.1f s at %s)" % (longest[1] - longest[0], mmss(longest[0])) if not dead
         else "dead air: %d pause(s) over 1.8 s, the longest %.1f s at %s; also at %s" % (
@@ -305,6 +310,7 @@ if len(x) > FS:
             say("WARN", "pickup %d at %s: too short to compare its sound with the take's" % (pi_ + 1, mmss(e0_))); continue
         out_s = np.mean([v for v in (sa, sc_) if v is not None]); out_n = np.mean([v for v in (na, nc) if v is not None])
         step, room = sb - out_s, nb - out_n
+        Q.setdefault("pick", []).append({"i": pi_, "step": float(step), "room": float(room)})
         clicks = []
         for tj in (e0_, e1_):
             k0_ = int(tj * FS); w_ = x[max(0, k0_ - FS // 100):k0_ + FS // 100]; around = x[max(0, k0_ - FS // 5):k0_ + FS // 5]
@@ -404,6 +410,8 @@ fails = sum(1 for lv_, _ in results if lv_ == "FAIL"); warns = sum(1 for lv_, _ 
 head = "QA %s: %s  (%d fail, %d warn)" % (name, "FAIL" if fails else "PASS", fails, warns)
 lines = [head] + ["  %-4s  %s" % r_ for r_ in results] + ["", "This check cannot hear. Listen once before publishing.", "Sheet: " + sheet_path]
 open(os.path.join(folder, name + "_QA.txt"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+Q.update({"fails": fails, "warns": warns, "length": length, "results": [list(r_) for r_ in results]})
+json.dump(Q, open(os.path.join(folder, name + "_QA.json"), "w", encoding="utf-8"), indent=1)
 print("\n".join("QA " + ln if not ln.startswith("QA") else ln for ln in lines[:-2]))
 if not a.keep:
     for f in glob.glob(os.path.join(work, "*.jpg")) + [os.path.join(work, "sound.wav"), grab]:

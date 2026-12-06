@@ -40,8 +40,12 @@ ap.add_argument("--no-sync", action="store_true", help="do not measure or correc
 ap.add_argument("--no-tighten", action="store_true", help="leave every pause as recorded")
 ap.add_argument("--pickup", action="append", default=[], help="t0-t1=<file.mp4>[@p0-p1]: replace take seconds t0-t1 with the same words "
                 "from another recording (found there by its words, or given as p0-p1 seconds in that file). Repeatable")
+ap.add_argument("--no-pause-cut", default="", help="take seconds, comma separated: a pause there is left as recorded (the fix loop: its cut made a shot too short)")
+ap.add_argument("--late-add", default="", help="1=0.03,2=-0.05: seconds added to a camera's measured picture lateness (the fix loop: what the check still measured in the finished video)")
 ap.add_argument("--redo", action="store_true")
 a = ap.parse_args()
+NOPC = [float(v) for v in a.no_pause_cut.split(",") if v.strip()]
+LATE_ADD = {int(p.split("=")[0]): float(p.split("=")[1]) for p in a.late_add.split(",") if "=" in p}
 
 take = os.path.abspath(a.take)
 base = os.path.splitext(os.path.basename(take))[0]
@@ -453,6 +457,7 @@ if cam2:
 for _, c0, c1, was in sorted(dead, reverse=True):
     edges = [start, end] + [v for c in cuts for v in c[:2]] + [v for s in switches for v in s[:2]]
     room = a.min_piece if was < 2.5 else 2.5        # no shot under 4 s to tidy a pause; but 2.5 s of silence is worse than a short shot
+    if any(c0 - 0.3 <= t <= c1 + 0.3 for t in NOPC): continue
     if overlaps(c0, c1) or any(c0 - room < e <= c0 or c1 <= e < c1 + room for e in edges): continue
     # inside a line he gives to the second camera a pause is emphasis, and a cut would jump between two near-identical frames
     if was < 2.0 and any(s0 < c0 and c1 < s1 for s0, s1 in cam2_spans): continue
@@ -563,7 +568,8 @@ if not a.no_sync:
     late, r = lip_sync(take, work, faces, fps, k_small, 0.0, fresh)
     if late is None: sync_note.append("main camera: lip sync could not be measured (%d words, clarity %.1f): left as recorded" % (r["words"], r["depth"]))
     else: sync_note.append("main camera: the picture was %+.0f ms %s the sound (%d words): corrected" % (late * 1000, "behind" if late > 0 else "ahead of", r["words"]))
-    picture_late = late or 0.0
+    picture_late = round((late or 0.0) + LATE_ADD.get(1, 0.0), 3)
+    if LATE_ADD.get(1): sync_note.append("main camera: %+.0f ms more, from the check of the finished video" % (LATE_ADD[1] * 1000))
     if cam2:
         late2, r2 = lip_sync(cam2["file"], work2, faces2, fps2, k2, cam2["lag"], fresh2)
         if late2 is None and late is not None and faces2:
@@ -593,7 +599,8 @@ if not a.no_sync:
         if late2 is None: sync_note.append("second camera: lip sync could not be measured (%d words, clarity %.1f): left as recorded" % (r2["words"], r2["depth"]))
         elif cam2.get("picture_late") == late2 and "sync_note_done" in dir(): pass
         else: sync_note.append("second camera: the picture was %+.0f ms %s the sound (%d words): corrected" % (late2 * 1000, "behind" if late2 > 0 else "ahead of", r2["words"]))
-        cam2["picture_late"] = late2 or 0.0
+        cam2["picture_late"] = round((late2 or 0.0) + LATE_ADD.get(2, 0.0), 3)
+        if LATE_ADD.get(2): sync_note.append("second camera: %+.0f ms more, from the check of the finished video" % (LATE_ADD[2] * 1000))
     for n_, pk in enumerate(pickups):
         # the pickup's own lips against its own sound; too few words to tell (a short file): the take's figure, same camera
         latep, rp = lip_sync(pk["file"], pk["_work"], pk["_faces"], pk["fps"], pk["_k"], 0.0, pk["_fresh"], pk["_pw"])

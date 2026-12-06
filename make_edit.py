@@ -32,6 +32,12 @@ ap.add_argument("--cam2-tweak", default="Sharpening=15,Clarity=8,Shadows=25,Blac
 ap.add_argument("--cam2-lift", type=float, default=1.0, help="second camera brighter (over 1) or darker before the look, when the check says the two faces differ in brightness")
 ap.add_argument("--pickup", action="append", default=[], help="t0-t1=<file.mp4>[@p0-p1]: replace take seconds t0-t1 with the same words from another "
                 "recording (a line read again later). The words are found in it, or give its seconds after @. Repeatable; one take only")
+ap.add_argument("--no-pause-cut", default="", help="passed to plan_edit.py (the fix loop)")
+ap.add_argument("--late-add", default="", help="passed to plan_edit.py (the fix loop)")
+ap.add_argument("--pick-gain", default="", help="passed to edit_take.py (the fix loop)")
+ap.add_argument("--voice", help="a finished voice track to use as it is (fixed in another program from handoff\<name>_voice_raw.wav); same length as the edit")
+ap.add_argument("--plan-only", action="store_true", help="stop after the plan (the fix loop tries a change on paper before rendering it)")
+ap.add_argument("--no-watch", action="store_true", help="do not copy the finished videos to the WATCH folder (trial rounds of the fix loop)")
 ap.add_argument("--redo", action="store_true", help="make the plan's steps again (face, words)")
 ap.add_argument("--out", help="the edit folder (default: <takes>\\..\\edit). A new folder keeps an earlier edit to compare with")
 ap.add_argument("--no-tighten", action="store_true", help="leave every pause as recorded")
@@ -131,11 +137,14 @@ for take in a.takes:
     if a.cut and len(a.takes) == 1: cmd += ["--cut", a.cut]
     if a.redo: cmd += ["--redo"]
     if a.no_tighten: cmd += ["--no-tighten"]
+    if a.no_pause_cut: cmd += ["--no-pause-cut=" + a.no_pause_cut]
+    if a.late_add: cmd += ["--late-add=" + a.late_add]
     if len(a.takes) == 1:
         for p_ in a.pickup: cmd += ["--pickup", p_]
     run(cmd)
     plan = os.path.join(edit, base + "_edit.json")
     pl = json.load(open(plan, encoding="utf-8"))
+    if a.plan_only: continue
     blur = look.get("Background Blur", 0) > 0
     minutes = lambda secs: "about %d min" % max(1, round(secs / 60.0))     # callers pass render seconds (about 14 frames a second here)
 
@@ -224,6 +233,8 @@ for take in a.takes:
         if picture: cmd += ["--picture", picture]
         if picture2: cmd += ["--picture2", picture2]
         for p_ in pick_pics: cmd += ["--pick-picture", p_]
+        if a.pick_gain: cmd += ["--pick-gain=" + a.pick_gain]
+        if a.voice: cmd += ["--voice", os.path.abspath(a.voice)]
         if picture and look.get("Vignette", 0):   # the grade leaves the vignette out: it belongs on the framed shot
             cmd += ["--vignette=%g,%g" % (look["Vignette"], look.get("Vignette Feather", 50))]
         if shape == "9x16": cmd += ["--burn"]
@@ -239,6 +250,8 @@ for take in a.takes:
     # The videos to watch, alone in one folder with names that say which is which. The edit folder is full of working
     # files with long names that OneDrive's phone app cuts off in the middle (Scott, Dec 6: "extremely difficult to know
     # which video to watch").
+    if a.no_watch:
+        print("DONE %s in %.0f s  (log: %s)" % (base, time.time() - t_start, LOG), flush=True); continue
     import shutil
     watch = os.path.join(os.path.dirname(os.path.abspath(edit)), "WATCH"); os.makedirs(watch, exist_ok=True)
     ver = os.path.basename(os.path.abspath(edit)); ver = ver[5:] if ver.startswith("edit_") else "latest"
