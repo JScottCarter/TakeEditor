@@ -127,8 +127,8 @@ if voice and os.path.exists(voice) and caps:
     n10 = fs // 100; db = 20 * np.log10(np.sqrt((x[:len(x) // n10 * n10].reshape(-1, n10) ** 2).mean(axis=1)) + 1e-7)
     floor, top = np.percentile(db, 5), np.percentile(db, 95); on = db > floor + 0.35 * (top - floor)
     for c in caps:
-        v = db[int(c["t0"] * 100):int(c["t1"] * 100)]
-        if len(v) >= 10: c["level_db"] = round(float(np.percentile(v, 85) - top), 1)       # against the video's own loud speech: 0 is normal, -6 is a soft line
+        v = db[int(c["t0"] * 100):int(c["t1"] * 100)]; v = v[on[int(c["t0"] * 100):int(c["t1"] * 100)]]   # speech only: a pause inside a caption read as a soft line (Dec 6)
+        if len(v) >= 30: c["level_db"] = round(float(np.percentile(v, 85) - top), 1)       # against the video's own loud speech: 0 is normal, -6 is a soft line
         k = int(c["t0"] * 100); j = k
         while j > 0 and not on[min(j, len(on) - 1)]: j -= 1
         if (k - j) >= 80: c["silence_before"] = round((k - j) / 100.0, 2)
