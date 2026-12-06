@@ -240,7 +240,13 @@ REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.
   what the editor can fix itself, what needs your yes (anything that changes words), what no software can fix.
   house_rules.md (in the editor's folder, beside the takes folder, or in the edit folder) lists what you have
   already decided, so reviewers do not raise it again.
-  Not built yet: applying the experts' fixes automatically, the yes/no list, other AI programs.
+  Fixes that change words (a cut, a caption's wording, a line to record again) wait for you: review_decide.ps1
+  <round folder> (Review Edit.bat opens it) shows each with a tick box and saves decisions.json.
+  To apply: agent_edit.py <take> --from <edit folder> --review <edit folder>\review\round_1 -- <the options the
+  edit was built with>. It makes the fixes the editor has a control for (caption breaks and times with the same
+  words, a shot's size, level on a span, a pause the check measured, and what you ticked), builds a new folder, and
+  keeps it only if the check is no worse. What it could not do is listed in the REVIEW text.
+  Not built yet: look changes from the colorist, moving a shot change, other AI programs.
 
 HAND THE EDIT TO ANOTHER EDITOR (export_timeline.py)
   python export_timeline.py <edit folder> [--shape 16x9] [--raw]

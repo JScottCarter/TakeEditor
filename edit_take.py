@@ -154,6 +154,7 @@ ap.add_argument("--picture2", help="the second camera's picture (e.g. graded); d
 ap.add_argument("--pick-picture", action="append", default=[], help="the plan's pickups' pictures, in order (e.g. graded); default: each pickup's file as recorded")
 ap.add_argument("--voice", help="a finished voice track to use instead of the one made here (fixed in another program from "
                 "handoff\<name>_voice_raw.wav or _mastered.wav): same length as the edit, used as it is")
+ap.add_argument("--fixes", help="a JSON file from the review loop, all in take seconds: {\"gain\": [[t0, t1, dB]], \"captions\": [{\"t\": .., \"lines\": [..]} or {\"t\": .., \"t0\": .., \"t1\": ..}]}")
 ap.add_argument("--pick-gain", default="", help="1=+1.5,2=-2: dB added to a pickup's matched level (the fix loop: the level step the check measured)")
 ap.add_argument("--fade", type=float, default=0.08, help="audio fade at each cut, seconds")
 ap.add_argument("--cut", help="stretches to remove, in take seconds: 45.6-51.1[,70.2-71.0] (jump cuts, short audio fades)")
@@ -267,6 +268,16 @@ x[:nf] *= ramp
 tail = max(nf, int(min(a.hold, 0.6) * FS)) if a.end >= last_word else nf      # gentle fade over the closing hold
 tail = min(tail, len(x))
 x[-tail:] *= np.linspace(1, 0, tail) ** 2
+FIX = json.load(open(a.fixes, encoding="utf-8")) if a.fixes else {}
+for g0, g1, gdb in FIX.get("gain", []):                        # a soft or loud line a reviewer measured: that span only, eased in and out
+    _e, span = 0.0, None
+    for kind, s0, s1, i_, gap in segs:
+        if kind == "take" and s0 <= g0 < s1: span = (_e + g0 - s0, _e + min(g1, s1) - s0)
+        _e += s1 - s0
+    if not span or span[1] - span[0] < 0.2: print("EDIT gain %.2f-%.2f not applied: not inside one kept piece" % (g0, g1)); continue
+    gdb = max(-6.0, min(6.0, float(gdb))); i0, i1 = max(0, int(span[0] * FS)), min(len(x), int(span[1] * FS)); r_ = min(int(0.08 * FS), (i1 - i0) // 2)
+    env = np.ones(i1 - i0, np.float32); env[:r_] = np.linspace(0, 1, r_); env[-r_:] = np.linspace(1, 0, r_)
+    x[i0:i1] *= 10 ** (gdb * env / 20); print("EDIT gain %+.1f dB on %.2f-%.2f (asked by the review)" % (gdb, span[0], span[1]))
 voice_raw = os.path.join(build, name + "_voice_raw.wav")       # the cut as recorded, before any processing (the hand-off)
 w = wave.open(voice_raw, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
 w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
@@ -526,7 +537,26 @@ def srt_cues(path):
         if t1 is None:
             t1 = next((edit_time(n0 - SRT_START) for (p0, p1), (n0, n1) in zip(keep, keep[1:]) if p1 < s1 + SRT_START <= n0), None)
         if t1 is None: t1 = t0 + 1.0
-        cues.append([t0, t1, [l.strip() for l in lines[2:]]])
+        cues.append([t0, t1, [l.strip() for l in lines[2:]], s0 + SRT_START])
+    wl = lambda ls: " ".join(ls).split()
+    for fx in FIX.get("captions", []):          # the review loop: the same words broken or timed better, never other words
+        before = [i for i, c in enumerate(cues) if c[3] <= fx["t"] + 0.25]
+        if not before: continue
+        i = before[-1]; c = cues[i]
+        if "lines" in fx:
+            have, want = wl(c[2]), wl(fx["lines"])
+            n = len(have) - len(want)
+            if want == have or fx.get("words"): c[2] = list(fx["lines"])      # "words": the owner said yes to other words
+            elif 0 < n <= 3 and want == have[n:] and i > 0:                  # its first words belong to the caption before
+                cues[i - 1][2][-1] += " " + " ".join(have[:n]); c[2] = list(fx["lines"])
+            elif 0 < n <= 3 and want == have[:-n] and i + 1 < len(cues):     # its last words belong to the caption after
+                cues[i + 1][2][0] = " ".join(have[-n:]) + " " + cues[i + 1][2][0]; c[2] = list(fx["lines"])
+            else: print("EDIT caption fix at %.1f not applied: it would change the words" % fx["t"])
+        if "t0" in fx and "t1" in fx:
+            e0, e1 = edit_time(fx["t0"] - SRT_START), edit_time(fx["t1"] - SRT_START)
+            lo = cues[i - 1][0] + 0.5 if i > 0 else 0.0
+            if e0 is not None and e1 is not None and e1 - e0 >= 0.6 and e0 >= lo: c[0], c[1] = e0, e1
+    cues = [c[:3] for c in cues]
     total = TOTAL
     cues = [c for c in cues if c[0] < total - 0.3]
     for i, c in enumerate(cues):        # each cue on screen long enough to read, never over the next one or past the end

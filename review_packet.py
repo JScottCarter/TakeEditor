@@ -29,7 +29,8 @@ ACTIONS = {   # the only things the editor can do with a finding; "words" marks 
     "none": {}, "trim_pause": {"t": "second in the video inside the silence"}, "uncut": {"t": "second in the video of the cut to give back"},
     "shot_size": {"t": "second inside the shot", "size": "wide|medium|close"}, "shot_camera": {"t": "second inside the shot", "camera": "1|2"},
     "move_shot_change": {"t": "second of the change now", "to": "second it should be at"},
-    "caption_break": {"t": "second the caption shows", "text": "the same words with \\n where the line should break"},
+    "caption_break": {"t": "second the caption shows", "text": "the whole new text of that ONE caption: exactly its own words, with \\n where the line should break (two lines at most). "
+                              "You may leave off up to three of its first or last words: they move to the caption before or after. Anything else is refused"},
     "caption_time": {"t": "second the caption shows now", "t0": "new start", "t1": "new end"},
     "look_tweak": {"slider": "a look slider's name", "value": "number"}, "cam2_tweak": {"slider": "a look slider's name", "value": "number"},
     "gain_span": {"t0": "second", "t1": "second", "db": "decibels"},

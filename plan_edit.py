@@ -42,9 +42,11 @@ ap.add_argument("--pickup", action="append", default=[], help="t0-t1=<file.mp4>[
                 "from another recording (found there by its words, or given as p0-p1 seconds in that file). Repeatable")
 ap.add_argument("--no-pause-cut", default="", help="take seconds, comma separated: a pause there is left as recorded (the fix loop: its cut made a shot too short)")
 ap.add_argument("--late-add", default="", help="1=0.03,2=-0.05: seconds added to a camera's measured picture lateness (the fix loop: what the check still measured in the finished video)")
+ap.add_argument("--shot-fix", default="", help="123.4=wide,200.1=cam1: the shot holding that take second gets that size (wide, medium, close) or goes to the main camera (the review loop)")
 ap.add_argument("--redo", action="store_true")
 a = ap.parse_args()
 NOPC = [float(v) for v in a.no_pause_cut.split(",") if v.strip()]
+SHOT_FIX = [(float(p.split("=")[0]), p.split("=")[1].strip().lower()) for p in a.shot_fix.split(",") if "=" in p]
 LATE_ADD = {int(p.split("=")[0]): float(p.split("=")[1]) for p in a.late_add.split(",") if "=" in p}
 
 take = os.path.abspath(a.take)
@@ -509,6 +511,10 @@ shots.sort(key=lambda s: s["t0"])
 # (4:3 inside 16:9) gets wide and medium only; a sharp full-frame source may go close as well.
 fill = max(1920 / max(1, picture[2] - picture[0]), 1080 / max(1, picture[3] - picture[1]))
 sizes = ["wide", "medium"] if fill > 1.15 else ["wide", "medium", "close", "medium"]
+for t_, v_ in SHOT_FIX:                                      # a reviewer asked for the main camera here
+    if v_ == "cam1":
+        for s in shots:
+            if s["t0"] <= t_ < s["t1"] and s["cam"] == 2 and "pick" not in s: s["cam"] = 1; s["why"] += ", main camera asked"
 last_size = {1: None, 2: None}
 k = {1: 0, 2: 0}
 prev_cam = None
@@ -521,6 +527,10 @@ for s in shots:
     s["size"] = size; last_size[c] = size; k[c] += 1; prev_cam = c
 if shots and shots[-1]["cam"] == 1 and len(shots) > 1 and not (shots[-2]["cam"] == 1 and shots[-2]["size"] == "wide"):
     shots[-1]["size"] = "wide"                                # the closing shot is wide
+for t_, v_ in SHOT_FIX:
+    if v_ in ("wide", "medium", "close"):
+        for s in shots:
+            if s["t0"] <= t_ < s["t1"]: s["size"] = v_; s["why"] += ", size asked"
 
 for s in shots:
     if s["cam"] == 2:

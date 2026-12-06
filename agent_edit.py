@@ -30,6 +30,8 @@ ap.add_argument("--out", help="folder base; rounds are <base>_r0, _r1 ... (defau
 ap.add_argument("--from", dest="start", help="an edit folder already built with the same settings: used as round 0, not changed except for its check files")
 ap.add_argument("--rounds", type=int, default=3)
 ap.add_argument("--shapes", default="16x9,9x16")
+ap.add_argument("--review", help="a review round folder (<edit>\\review\\round_1, after review_run.py): the experts' fixes the editor can make are applied to "
+                                  "that edit (give it as --from). Nothing that changes words is applied")
 a = ap.parse_args(argv)
 take = os.path.abspath(a.take)
 base = os.path.splitext(os.path.basename(take))[0]
@@ -50,7 +52,7 @@ def pull(args, name, default=None):
 
 
 state = {"cut": [c for c in (pull(extra, "--cut") or "").split(",") if c.strip()],
-         "lift": float(pull(extra, "--cam2-lift", "1.0")), "nopc": [], "late": {}, "pick": {}}
+         "lift": float(pull(extra, "--cam2-lift", "1.0")), "nopc": [], "late": {}, "pick": {}, "shot": [], "gain": [], "caps": []}
 for n_ in ("--out", "--shapes", "--no-watch", "--plan-only"):
     if n_ in extra: sys.exit("AGENT %s is set by the loop itself; leave it out" % n_)
 LOG = []                                 # everything decided, in order
@@ -60,8 +62,12 @@ def say(text):
     print("AGENT " + text, flush=True); LOG.append(time.strftime("%H:%M:%S ") + text)
 
 
-def make_args(st):
+def make_args(st, folder=None):
     args = list(extra)
+    if st["shot"]: args += ["--shot-fix=" + ",".join(st["shot"])]
+    if (st["gain"] or st["caps"]) and folder:
+        fx = os.path.join(folder, "review_fixes.json"); os.makedirs(folder, exist_ok=True)
+        json.dump({"gain": st["gain"], "captions": st["caps"]}, open(fx, "w", encoding="utf-8"), indent=1); args += ["--fixes", fx]
     if st["cut"]: args += ["--cut", ",".join(st["cut"])]
     if abs(st["lift"] - 1.0) > 1e-6: args += ["--cam2-lift", "%.3f" % st["lift"]]
     if st["nopc"]: args += ["--no-pause-cut=" + ",".join("%.2f" % t for t in st["nopc"])]
@@ -71,7 +77,7 @@ def make_args(st):
 
 
 def run_make(folder, st, shape_list, plan_only=False):
-    cmd = [sys.executable, os.path.join(HERE, "make_edit.py"), take, "--out", folder, "--shapes", ",".join(shape_list), "--no-watch"] + make_args(st)
+    cmd = [sys.executable, os.path.join(HERE, "make_edit.py"), take, "--out", folder, "--shapes", ",".join(shape_list), "--no-watch"] + make_args(st, folder)
     if plan_only: cmd += ["--plan-only"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     tail = []
@@ -126,6 +132,83 @@ def to_take(e, segs):
     return None
 
 
+def dead_fix(e0, e1, segs):
+    """the take seconds to cut for a silence e0-e1 of the finished video, leaving 0.65 s; None when it cannot be done"""
+    A, B = to_take(e0 + 0.02, segs), to_take(e1 - 0.02, segs)
+    if not A: return None
+    if B and B[1] == A[1]: c0, c1 = A[0] + 0.30, B[0] - 0.35
+    else:                                         # the silence runs into an existing cut: that cut starts earlier
+        kind, s0, s1, i_, gap, es = segs[A[1]]
+        after = e1 - (es + s1 - s0)
+        c0, c1 = A[0] + max(0.10, 0.65 - after), s1
+    return (c0, c1) if c1 - c0 >= 0.3 else None
+
+
+def propose_review(rnd, q, folder):
+    """the experts' findings the editor can act on without a yes -> the same kind of list as propose(); and what it left"""
+    f = files(folder); segs = json.load(open(f["segs"]))["segs"]
+    acts, left = [], []
+    mm = lambda t: "%d:%04.1f" % (t // 60, t % 60)
+    for fd in json.load(open(os.path.join(rnd, "findings.json"), encoding="utf-8"))["findings"]:
+        if fd.get("group") != "auto": continue
+        ac = fd["action"]; ty = ac["type"]; who = "+".join(fd["by"]); note = None
+        try:
+            if ty in ("shot_size", "shot_camera"):
+                T = to_take(float(ac["t"]) + 0.05, segs)
+                v = str(ac.get("size", "")).lower() if ty == "shot_size" else ("cam1" if "1" in str(ac.get("camera")) else "")
+                if v == "cam1": note = "not done: on a camera 2 line the speaker is turned to that camera, and the main camera then shows a turned face (tried Dec 6: the check failed). A person decides"
+                elif not T or v not in ("wide", "medium", "close"): note = "not a shot the editor can change that way"
+                else: acts.append(("rv shot %.1f %s" % (T[0], v), "%s: the shot at %s -> %s" % (who, mm(float(ac["t"])), "main camera" if v == "cam1" else v), "render",
+                                   lambda st, e="%.2f=%s" % (T[0], v): st.update(shot=st["shot"] + [e])))
+            elif ty == "caption_break":
+                T = to_take(float(ac["t"]) + 0.05, segs); lines = [l.strip() for l in str(ac["text"]).replace(" / ", "\n").split("\n") if l.strip()]
+                if not T or not lines or len(lines) > 2: note = "could not place that caption"
+                else: acts.append(("rv cap %.1f" % T[0], "%s: caption at %s broken as \"%s\"" % (who, mm(float(ac["t"])), " / ".join(lines)), "render",
+                                   lambda st, e={"t": round(T[0], 2), "lines": lines}: st.update(caps=st["caps"] + [e])))
+            elif ty == "caption_time":
+                T, A, B = to_take(float(ac["t"]) + 0.05, segs), to_take(float(ac["t0"]), segs), to_take(float(ac["t1"]), segs)
+                if not (T and A and B): note = "those times fall in a cut or a pickup"
+                else: acts.append(("rv capt %.1f" % T[0], "%s: caption at %s shown %s to %s" % (who, mm(float(ac["t"])), mm(float(ac["t0"])), mm(float(ac["t1"]))), "render",
+                                   lambda st, e={"t": round(T[0], 2), "t0": round(A[0], 2), "t1": round(B[0], 2)}: st.update(caps=st["caps"] + [e])))
+            elif ty == "gain_span":
+                A, B = to_take(float(ac["t0"]), segs), to_take(float(ac["t1"]), segs); db = max(-6.0, min(6.0, float(ac["db"])))
+                if not (A and B) or A[1] != B[1]: note = "the span crosses a cut"
+                else: acts.append(("rv gain %.1f" % A[0], "%s: %+.1f dB on %s to %s" % (who, db, mm(float(ac["t0"])), mm(float(ac["t1"]))), "render",
+                                   lambda st, e=[round(A[0], 2), round(B[0], 2), db]: st.update(gain=st["gain"] + [e])))
+            elif ty == "trim_pause":
+                t = float(ac["t"]); d = next(((e0, e1) for e0, e1 in q.get("dead", []) if e0 - 1.5 <= t <= e1 + 1.5), None)
+                c = dead_fix(d[0], d[1], segs) if d else None
+                if not c: note = "the check did not measure a silence over 1.8 s there, so nothing was cut"
+                else: acts.append(("dead %.1f" % to_take(d[0] + 0.02, segs)[0], "%s: dead air at %s trimmed: take %.2f-%.2f cut, silence only" % (who, mm(d[0]), c[0], c[1]), "plan",
+                                   lambda st, c0=c[0], c1=c[1]: st.update(cut=st["cut"] + ["%.2f-%.2f" % (c0, c1)])))
+            elif ty == "uncut":
+                T = to_take(float(ac["t"]) + 0.05, segs)
+                if not T: note = "no cut found there"
+                else: acts.append(("rv uncut %.1f" % T[0], "%s: the pause cut at %s given back" % (who, mm(float(ac["t"]))), "plan", lambda st, t=T[0]: st.update(nopc=st["nopc"] + [t])))
+            else: note = "the editor has no control for \"%s\" yet" % ty
+        except (KeyError, ValueError, TypeError): note = "the finding's numbers could not be read"
+        if note: left.append("%s %s (%s): %s. %s" % (mm(fd["t0"]), ty, who, note, fd["what"][:160]))
+    dp = os.path.join(rnd, "decisions.json")                 # the owner's yes/no on what changes words (review_decide.ps1)
+    for d in (json.load(open(dp, encoding="utf-8-sig"))["decisions"] if os.path.exists(dp) else []):
+        if d.get("answer") != "yes": continue
+        ac = d["action"]; ty = ac["type"]; note = None
+        try:
+            if ty == "cut":
+                A, B = to_take(float(ac["t0"]), segs), to_take(float(ac["t1"]), segs)
+                if not (A and B) or A[1] != B[1] or B[0] - A[0] < 0.1: note = "the stretch crosses a cut already there"
+                else: acts.append(("yes cut %.1f" % A[0], "you said yes: %s to %s cut (take %.2f-%.2f)" % (mm(float(ac["t0"])), mm(float(ac["t1"])), A[0], B[0]), "plan",
+                                   lambda st, c0=A[0], c1=B[0]: st.update(cut=st["cut"] + ["%.2f-%.2f" % (c0, c1)])))
+            elif ty == "caption_text":
+                T = to_take(float(ac["t"]) + 0.05, segs); lines = [l.strip() for l in str(ac["text"]).replace(" / ", "\n").split("\n") if l.strip()]
+                if not T or not lines or len(lines) > 2: note = "could not place that caption"
+                else: acts.append(("yes cap %.1f" % T[0], "you said yes: caption at %s now reads \"%s\"" % (mm(float(ac["t"])), " / ".join(lines)), "render",
+                                   lambda st, e={"t": round(T[0], 2), "lines": lines, "words": True}: st.update(caps=st["caps"] + [e])))
+            else: note = "it is yours to do (record the line again, then use --pickup)"
+        except (KeyError, ValueError, TypeError): note = "its numbers could not be read"
+        if note: left.append("%s (you said yes): %s" % (d.get("ask", ty), note))
+    return acts, left
+
+
 def propose(q, folder):
     """the fixes this check asks for: [(key, what it is in plain words, kind, function that changes a state)]"""
     f = files(folder); pl = json.load(open(f["plan"], encoding="utf-8"))
@@ -147,14 +230,9 @@ def propose(q, folder):
             acts.append(("pick %d %+.1f" % (p["i"] + 1, -p["step"]), "pickup %d's level %+.1f dB" % (p["i"] + 1, -p["step"]), "render", fn))
     if segs:
         for e0, e1 in q.get("dead", []):
-            A, B = to_take(e0 + 0.02, segs), to_take(e1 - 0.02, segs)
-            if not A: continue
-            if B and B[1] == A[1]: c0, c1 = A[0] + 0.30, B[0] - 0.35
-            else:                                         # the silence runs into an existing cut: that cut starts earlier
-                kind, s0, s1, i_, gap, es = segs[A[1]]
-                after = e1 - (es + s1 - s0)
-                c0, c1 = A[0] + max(0.10, 0.65 - after), s1
-            if c1 - c0 < 0.3: continue
+            c = dead_fix(e0, e1, segs)
+            if not c: continue
+            A = to_take(e0 + 0.02, segs); c0, c1 = c
             acts.append(("dead %.1f" % A[0], "dead air at %d:%04.1f (%.1f s) trimmed: take %.2f-%.2f cut, silence only" % (e0 // 60, e0 % 60, e1 - e0, c0, c1), "plan",
                          lambda st, c0=c0, c1=c1: st.update(cut=st["cut"] + ["%.2f-%.2f" % (c0, c1)])))
         for e0, e1 in q.get("short", []):
@@ -180,8 +258,17 @@ else:
 q = check(cur)
 say("round 0 check: %d fail, %d warn" % score(q))
 tried, kept, dropped, n = set(), [], [], 0
+rev_left, rev_keys, yes_keys = [], set(), set()
 while n < a.rounds:
-    acts = [x for x in propose(q, cur) if x[0] not in tried]
+    acts = propose(q, cur)
+    if a.review and n == 0:                               # the experts' times are times in the edit they reviewed: round 0 only
+        if not a.start or os.path.normcase(os.path.dirname(os.path.dirname(os.path.abspath(a.review)))) != os.path.normcase(cur):
+            sys.exit("AGENT --review must be a round folder inside the edit given as --from")
+        ra, rev_left = propose_review(os.path.abspath(a.review), q, cur)
+        rev_keys = {x[0] for x in ra}; acts = ra + [x for x in acts if x[0] not in rev_keys]
+        yes_keys = {x[0] for x in ra if x[0].startswith('yes cut')}
+        say("the review: %d fix(es) the editor can make, %d it cannot" % (len(ra), len(rev_left)))
+    acts = [x for x in acts if x[0] not in tried]
     if not acts:
         say("nothing left that a computer can fix"); break
     n += 1
@@ -189,26 +276,26 @@ while n < a.rounds:
     if os.path.exists(nxt): sys.exit("AGENT %s is already there: give another --out" % nxt)
     carry(cur, nxt)
     base_short = shorts(json.load(open(files(cur)["plan"], encoding="utf-8")))
-    trial, chosen = clone(state), []
+    trial, chosen, from_review = clone(state), [], False
     for key, what, kind, fn in acts:
         tried.add(key)
         if kind == "plan":                               # on paper first: the plan only
             t2 = clone(trial); fn(t2); run_make(nxt, t2, [first], plan_only=True)
             now_short = shorts(json.load(open(files(nxt)["plan"], encoding="utf-8")))
             ok = now_short < base_short if key.startswith("short") else now_short <= base_short
-            if not ok:
+            if not ok and key not in yes_keys:
                 say("round %d, not done: %s (it would leave %d shot(s) under 3 s)" % (n, what, now_short)); dropped.append(what + " (would make a shot under 3 s)"); continue
             base_short = now_short
-        fn(trial); chosen.append(what); say("round %d, trying: %s" % (n, what))
+        fn(trial); chosen.append(what); say("round %d, trying: %s" % (n, what)); from_review = from_review or key in rev_keys
     if not chosen:
         os.rename(nxt, nxt + "_dropped"); say("round %d: no fix survived the plan check" % n); continue
     run_make(nxt, trial, [first])
     q2 = check(nxt)
     say("round %d check: %d fail, %d warn (before: %d fail, %d warn)" % (n, q2["fails"], q2["warns"], q["fails"], q["warns"]))
-    if score(q2) < score(q):
+    if score(q2) < score(q) or (from_review and score(q2) <= score(q)):      # experts' fixes are not ones the check can count: no worse is enough
         state, cur, q = trial, nxt, q2; kept += chosen; say("round %d kept" % n)
     else:
-        os.rename(nxt, nxt + "_dropped"); dropped += [c + " (the check was no better)" for c in chosen]; say("round %d dropped: the check was no better" % n)
+        os.rename(nxt, nxt + "_dropped"); dropped += [c + " (the check was %s)" % ("worse" if from_review else "no better") for c in chosen]; say("round %d dropped: the check was %s" % (n, "worse" if from_review else "no better"))
 
 # ---- the kept round: every shape, then WATCH
 final = cur
@@ -228,8 +315,9 @@ for s in shapes:
     if os.path.exists(f["mp4"][:-4] + ".srt"): shutil.copy2(f["mp4"][:-4] + ".srt", os.path.join(watch, "%s %s - %s.srt" % (ver, kind, base)))
 review = ["REVIEW of %s (%s)" % (base, ver), "", "The check now: %d fail, %d warn. No AI was used; everything here was measured on this PC." % score(q), "",
           "Fixed by the loop:"] + (["  " + k for k in kept] or ["  nothing"]) + ["", "Tried and dropped:"] + (["  " + d for d in dropped] or ["  nothing"]) + \
+         (["", "From the experts, not done by the editor:"] + ["  " + r for r in rev_left] if rev_left else []) + \
          ["", "Left for a person (the check's own lines):"] + (["  %s  %s" % tuple(r) for r in left] or ["  nothing"]) + \
-         ["", "To build this edit again by hand: make_edit.py \"%s\" %s" % (take, " ".join('"%s"' % v if " " in v else v for v in make_args(state))),
+         ["", "To build this edit again by hand: make_edit.py \"%s\" %s" % (take, " ".join('"%s"' % v if " " in v else v for v in make_args(state, final))),
           "", "The check cannot hear or judge a performance. Watch it once."]
 open(os.path.join(watch, "%s REVIEW - %s.txt" % (ver, base)), "w", encoding="utf-8").write("\n".join(review) + "\n")
 json.dump({"take": take, "final": final, "state": state, "kept": kept, "dropped": dropped, "log": LOG, "seconds": round(time.time() - t_start)},

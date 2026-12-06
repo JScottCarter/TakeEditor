@@ -35,6 +35,8 @@ ap.add_argument("--pickup", action="append", default=[], help="t0-t1=<file.mp4>[
 ap.add_argument("--no-pause-cut", default="", help="passed to plan_edit.py (the fix loop)")
 ap.add_argument("--late-add", default="", help="passed to plan_edit.py (the fix loop)")
 ap.add_argument("--pick-gain", default="", help="passed to edit_take.py (the fix loop)")
+ap.add_argument("--shot-fix", default="", help="passed to plan_edit.py (the review loop): 123.4=wide,200.1=cam1")
+ap.add_argument("--fixes", help="passed to edit_take.py (the review loop): a JSON file of caption and level fixes")
 ap.add_argument("--voice", help="a finished voice track to use as it is (fixed in another program from handoff\<name>_voice_raw.wav); same length as the edit")
 ap.add_argument("--plan-only", action="store_true", help="stop after the plan (the fix loop tries a change on paper before rendering it)")
 ap.add_argument("--no-watch", action="store_true", help="do not copy the finished videos to the WATCH folder (trial rounds of the fix loop)")
@@ -139,6 +141,7 @@ for take in a.takes:
     if a.no_tighten: cmd += ["--no-tighten"]
     if a.no_pause_cut: cmd += ["--no-pause-cut=" + a.no_pause_cut]
     if a.late_add: cmd += ["--late-add=" + a.late_add]
+    if a.shot_fix: cmd += ["--shot-fix=" + a.shot_fix]
     if len(a.takes) == 1:
         for p_ in a.pickup: cmd += ["--pickup", p_]
     run(cmd)
@@ -234,6 +237,7 @@ for take in a.takes:
         if picture2: cmd += ["--picture2", picture2]
         for p_ in pick_pics: cmd += ["--pick-picture", p_]
         if a.pick_gain: cmd += ["--pick-gain=" + a.pick_gain]
+        if a.fixes: cmd += ["--fixes", os.path.abspath(a.fixes)]
         if a.voice: cmd += ["--voice", os.path.abspath(a.voice)]
         if picture and look.get("Vignette", 0):   # the grade leaves the vignette out: it belongs on the framed shot
             cmd += ["--vignette=%g,%g" % (look["Vignette"], look.get("Vignette Feather", 50))]
