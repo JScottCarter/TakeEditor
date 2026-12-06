@@ -243,8 +243,9 @@ for p in pieces[1:]:
 profile = a.profile
 if a.clean and not profile:
     cands = [os.path.join(os.path.dirname(first), "voice_profile.json")]
-    try: cands.append(os.path.join(HERE, "voice", open(os.path.join(HERE, "voice", "_active.txt"), encoding="utf-8").read().strip()))
-    except OSError: pass
+    for vd in (os.path.join(HERE, "voice"), os.path.join(HERE, "..", "Teleprompter", "voice")):   # the Sound check's profiles live with the Teleprompter
+        try: cands.append(os.path.join(vd, open(os.path.join(vd, "_active.txt"), encoding="utf-8").read().strip()))
+        except OSError: pass
     profile = next((c for c in cands if os.path.isfile(c)), None)
 raw = x      # a profile works on the voice as recorded, before any limiting
 y = limit(x * 10 ** ((a.lufs - loudness(x, FS)) / 20), FS)

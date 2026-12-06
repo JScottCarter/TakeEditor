@@ -1,3 +1,11 @@
+TAKE EDITOR
+===========
+The editor for teleprompter takes: first-pass video edit (make_edit.py, Edit Take.bat), the looks, the voice tools
+and the podcast builder. Split from the Teleprompter on Dec 6, 2026; it sits in a folder named TakeEditor beside the
+Teleprompter folder, and uses the same Blender and tts folders (found beside it). The Teleprompter's Look, Sound
+check, Make video and Build podcast windows run the scripts here. The sections below on recording and the prompter
+describe the Teleprompter, which is its own program now; the sections on editing, looks and sound apply here.
+
 TELEPROMPTER
 ============
 
