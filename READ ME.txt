@@ -285,6 +285,19 @@ HAND THE EDIT TO ANOTHER EDITOR (export_timeline.py)
   points at the camera files instead of the graded ones. Check the first shots' size and position after importing.
   Sound fixed elsewhere comes back with: make_edit.py <take> --voice <fixed.wav> (same length).
 
+RENDER THE EDIT WITH FFMPEG INSTEAD OF BLENDER (ffmpeg_render.py)
+  python ffmpeg_render.py <edit folder> [--shape 16x9] [--gpu] [--raw] [--compare]
+  Renders an edit that make_edit.py has already built, from the edit's own data (every piece's file, frames,
+  enlargement and centre, the vignette, the ending, the finished voice), so the two engines cannot disagree on the
+  cut. --gpu encodes on an NVIDIA card (NVENC): far less processor load. --compare measures the result against
+  Blender's video. Measured Dec 6 on an 11 minute edit: the same 19,774 frames, same loudness, no frame that
+  differs to the eye; about 2.5 minutes with --gpu, about 11 on the processor (while another render was running).
+  Not in it yet: the look itself (it uses the graded files Blender made, or none with --raw), the 5 frame
+  dissolve of a carried shot (a plain cut here), and the tall video's captions are drawn by ffmpeg in a
+  similar style, not checked against Blender's. Planning and checking still need Blender.
+  ffmpeg: no signed Windows build exists; Gyan's 9.1 essentials build ran under Smart App Control on this PC.
+  Put ffmpeg.exe in ..\TakeEditor_toolsfmpeg\<any folder>in, or set TAKEEDITOR_FFMPEG, or have it on the path.
+
 JUST TALK (no script)
   With no script loaded, Record (or "Just talk, no script" on the welcome screen) starts a free take: the strip
   shows the time and "press Stop when you are done". Takes are named talk_take_NN in Documents\Teleprompter\takes.
