@@ -32,7 +32,9 @@ ACTIONS = {   # the only things the editor can do with a finding; "words" marks 
     "caption_break": {"t": "second the caption shows", "text": "the whole new text of that ONE caption: exactly its own words, with \\n where the line should break (two lines at most). "
                               "You may leave off up to three of its first or last words: they move to the caption before or after. Anything else is refused"},
     "caption_time": {"t": "second the caption shows now", "t0": "new start", "t1": "new end"},
-    "look_tweak": {"slider": "a look slider's name", "value": "number"}, "cam2_tweak": {"slider": "a look slider's name", "value": "number"},
+    "look_tweak": {"slider": "one of Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Clarity, Vibrance, Saturation, Temperature, Tint, Sharpening, Noise Reduction",
+                   "value": "the slider's new value (see look_sliders for where it is now). Changes every camera. Only a small correction is allowed; a bigger one is cut down to the limit"},
+    "cam2_tweak": {"slider": "the same names", "value": "the new value for the second camera only (second_camera.tweak holds the ones it already has, the rest are the look's)"},
     "gain_span": {"t0": "second", "t1": "second", "db": "decibels of voice level: sound only, never picture brightness"},
     "cut": {"t0": "second", "t1": "second", "words": True}, "caption_text": {"t": "second the caption shows", "text": "the corrected words", "words": True},
     "pickup_needed": {"t0": "second", "t1": "second", "words": True}}
@@ -72,7 +74,10 @@ if len(sys.argv) > 2 and sys.argv[1] == "check": sys.exit(2 if check(os.path.abs
 ap = argparse.ArgumentParser()
 ap.add_argument("cmd", choices=["make"]); ap.add_argument("edit"); ap.add_argument("--take"); ap.add_argument("--shape", default="16x9")
 ap.add_argument("--round", type=int, default=1); ap.add_argument("--sheet-width", type=int, default=1100)
+ap.add_argument("--second-look", help="a JSON file {changes: [text], around_take: [take seconds], already_raised: [text]}: the packet then holds only "
+                "the stretches around those changes, no pictures, and tells the reviewer what was changed and what is already settled")
 a = ap.parse_args()
+SL = json.load(open(a.second_look, encoding="utf-8")) if a.second_look else None
 edit = os.path.abspath(a.edit)
 cands = glob.glob(os.path.join(edit, (a.take or "*") + "_" + a.shape + "_QA.json"))
 if len(cands) != 1: sys.exit("PACKET wanted one checked %s video in %s, found %d (build it with make_edit.py, or give --take)" % (a.shape, edit, len(cands)))
@@ -168,10 +173,19 @@ if diffs and voice and os.path.exists(voice):
         lit_note = ("heard_by_literal_model is a second model that writes the sounds as made, roughly spelled. said_as_scripted true means it heard the "
                     "script's words in order there: treat that place as fine and do not raise it. false means both models doubt it: that is worth a finding. null means Whisper heard extra words the script does not have: read the literal words to see whether something was said twice. "
                     "The literal model spells roughly, so a slip inside one word (a wrong ending) can still read true")
+c2tw = {}
+for g in glob.glob(os.path.join(edit, base + "_cam2_graded_*.mp4.json")):
+    try: c2tw = {kv.split("=")[0].strip(): float(kv.split("=")[1]) for kv in (json.load(open(g, encoding="utf-8")).get("tweak") or "").split(",") if "=" in kv}
+    except ValueError: pass
 look = {}
 for g in glob.glob(os.path.join(edit, base + "_graded_*.mp4.json")):
     try: look = json.load(open(g, encoding="utf-8")).get("look", {})
     except ValueError: pass
+if SL:                                           # a second look: only what changed is sent (Dec 6)
+    near = [et(t) for t in SL.get("around_take", [])]
+    by = lambda t0, t1=None: any(t0 - 20 <= n_ <= (t0 if t1 is None else t1) + 20 for n_ in near)
+    shots = [s for s in shots if by(s["t0"], s["t1"])]; cuts = [c for c in cuts if by(c["t"])]
+    caps = [c for c in caps if by(c["t0"], c["t1"])]; diffs = [d for d in diffs if by(d["t"])]
 facts = {"video": name + ".mp4", "length_seconds": round(Q.get("length", 0), 1), "frame": S["frame"] if S else None,
          "times": "every time here is seconds from the start of the finished video",
          "check": {"fails": Q["fails"], "warns": Q["warns"], "lines": Q["results"]},
@@ -179,7 +193,11 @@ facts = {"video": name + ".mp4", "length_seconds": round(Q.get("length", 0), 1),
          "pickups": [{"t0": s["t0"], "t1": s["t1"]} for s in shots if s["source"] == "pickup"],
          "captions": caps, "script_vs_speech": diffs,
          "script_vs_speech_note": "Whisper's hearing is imperfect: a difference is a place to doubt, not a proven mistake. " + lit_note,
-         "look_sliders": look, "second_camera": {k: pl["cam2"][k] for k in ("gain", "sat", "spans_from") if k in pl.get("cam2", {})} if pl.get("cam2") else None}
+         "look_sliders": look, "second_camera": dict({k: pl["cam2"][k] for k in ("gain", "sat", "spans_from") if k in pl.get("cam2", {})}, tweak=c2tw) if pl.get("cam2") else None}
+if SL:
+    facts["second_look"] = {"note": "This is a second look after fixes. shots, cuts, captions and script_vs_speech hold only the 20 seconds each side of a change; "
+                                    "the check lines cover the whole video. Times in already_raised are from the cut before the fixes and may have moved a second or two.",
+                            "changed_at": [round(n_, 1) for n_ in near], "changes": SL.get("changes", []), "already_raised": SL.get("already_raised", [])}
 json.dump(facts, open(os.path.join(out, "facts.json"), "w", encoding="utf-8"), indent=1)
 open(os.path.join(out, "transcript.txt"), "w", encoding="utf-8").write(
     "\n".join("[%s] %s" % (mmss(c["t0"]), " / ".join(c["lines"])) for c in caps) + "\n")
@@ -195,7 +213,7 @@ open(os.path.join(out, "house_rules.md"), "w", encoding="utf-8").write(rules_tex
 # ---- evidence: the check's sheet in pages a model can read
 pages = []
 sheet = os.path.join(edit, name + "_QA.jpg")
-if os.path.exists(sheet):
+if os.path.exists(sheet) and not SL:
     from PIL import Image
     im = Image.open(sheet).convert("RGB"); k = a.sheet_width / im.size[0]
     im = im.resize((a.sheet_width, int(im.size[1] * k)), Image.LANCZOS)
@@ -219,12 +237,15 @@ for role, fname, tier in ROLES:
     if role == "qa": has.append("findings_<role>.json from the other experts, when they are there: confirm, overrule or add, and give the final verdict")
     body = ("%s\n\n## This review\nYou are one of several independent reviewers. You did not make this video. Judge the work, never the speaker's performance "
             "unless a line is unusable.\nYou cannot play the video or hear it: you have measurements%s. Say so when a judgement would need eyes or ears on the real thing.\n\n"
-            "You have:\n%s\n\n## House rules\n%s\n\n## What to send back\nOnly a JSON object, nothing before or after it, in this shape:\n%s\n\n"
+            "You have:\n%s%s\n\n## House rules\n%s\n\n## What to send back\nOnly a JSON object, nothing before or after it, in this shape:\n%s\n\n"
             "Rules for it:\n- Times are seconds in the finished video.\n- One finding per fault. No praise. Nothing the house rules settle.\n"
             "- action.type must be one of the editor's actions, with its fields:\n%s\n- Use \"none\" when no listed action fixes it, and say what would in \"what\".\n"
             "- Mark source_limit true when the camera, the room or the read is the cause and software cannot fix it.\n"
             "- Save your reply as findings_%s.json in this folder.\n") % (
-                role_text(fname), " and still frames" if tier == "pictures" and pages else " only", "\n".join("- " + h for h in has), rules_text,
+                role_text(fname), " and still frames" if tier == "pictures" and pages else " only", "\n".join("- " + h for h in has),
+                "" if not SL else "\n\n## This is a second look\nThe video was reviewed once and the editor then made the fixes listed in facts.json under second_look.changes. "
+                "Raise only: a fix that did not work, a fix that made something worse, or a new fault a fix caused. Everything in second_look.already_raised is known "
+                "and is fixed, waiting for the owner, or left to the owner: do not raise it again. No findings is a good answer.", rules_text,
                 json.dumps(SCHEMA, indent=1), "\n".join("  - %s: %s%s" % (k, ", ".join(x for x in v if x != "words") or "no fields", "  (needs the owner's yes)" if v.get("words") else "") for k, v in ACTIONS.items()), role)
     open(os.path.join(out, "briefs", role + ".md"), "w", encoding="utf-8").write(body)
     paste = body + "\n\n## facts.json\n" + facts_text + "\n"

@@ -1,0 +1,8 @@
+{
+ "ai": "claude_code",
+ "ai_model": "sonnet",
+ "ai_tier": "text",
+ "ai_rounds": 1,
+ "rounds": 3,
+ "token_budget": 120000
+}

@@ -31,20 +31,34 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 ap = argparse.ArgumentParser()
-ap.add_argument("edit"); ap.add_argument("--round", type=int, default=1); ap.add_argument("--provider", default="manual", choices=["manual", "claude_code", "anthropic_api", "openai_api"])
+ap.add_argument("edit"); ap.add_argument("--round", type=int, default=1); ap.add_argument("--provider", default="manual", choices=["manual", "claude_code", "anthropic_api", "openai_api", "command"])
+ap.add_argument("--command", help="for --provider command: a command line that reads the brief on its standard input and prints the reply. "
+                "{prompt_file} is replaced by a file holding the same brief, {pictures} by the sheet pages (quoted, space between), {folder} by the round folder")
 ap.add_argument("--experts"); ap.add_argument("--tier", default="text", choices=["text", "pictures"]); ap.add_argument("--model")
 ap.add_argument("--api-url"); ap.add_argument("--key-file")
 ap.add_argument("--token-budget", type=int, default=120000); ap.add_argument("--yes", action="store_true"); ap.add_argument("--merge-only", action="store_true")
 ap.add_argument("--shape", default="16x9"); ap.add_argument("--take")
+ap.add_argument("--second-look", help="passed to review_packet.py: a second look that holds only what changed since the last review")
+ap.add_argument("--from-settings", action="store_true", help="the .bat's way in: provider, model and the rest from editor_settings.json (Claude Code when it names none), "
+                "a new round folder, and the yes/no window at the end when a fix would change the words")
 a = ap.parse_args()
-edit = os.path.abspath(a.edit); rnd = os.path.join(edit, "review", "round_%d" % a.round)
+edit = os.path.abspath(a.edit)
+if a.from_settings:
+    SET = {}
+    for sp_ in (os.path.join(HERE, "editor_settings.json"), os.path.join(os.path.dirname(edit), "editor_settings.json")):
+        if os.path.exists(sp_): SET.update(json.load(open(sp_, encoding="utf-8-sig")))
+    a.provider = SET.get("ai") if SET.get("ai") not in (None, "off") else "claude_code"
+    a.model, a.api_url, a.command, a.experts = SET.get("ai_model"), SET.get("ai_url"), SET.get("ai_command"), SET.get("ai_experts")
+    a.tier, a.token_budget = SET.get("ai_tier", "text"), int(SET.get("token_budget", 120000))
+    while os.path.exists(os.path.join(edit, "review", "round_%d" % a.round, "findings.json")): a.round += 1
+rnd = os.path.join(edit, "review", "round_%d" % a.round)
 sys.path.insert(0, HERE)
 TIERS = {"showrunner": "text", "copy-editor": "text", "sound-engineer": "text", "picture-editor": "pictures", "colorist": "pictures", "qa": "pictures"}
 ORDER = list(TIERS)
 mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
 
 if not os.path.exists(os.path.join(rnd, "facts.json")):
-    cmd = [PY, os.path.join(HERE, "review_packet.py"), "make", edit, "--round", str(a.round), "--shape", a.shape] + (["--take", a.take] if a.take else [])
+    cmd = [PY, os.path.join(HERE, "review_packet.py"), "make", edit, "--round", str(a.round), "--shape", a.shape] + (["--take", a.take] if a.take else []) + (["--second-look", a.second_look] if a.second_look else [])
     if subprocess.call(cmd): sys.exit("REVIEW could not make the packet")
 experts = [e.strip() for e in a.experts.split(",")] if a.experts else [e for e in ORDER if a.tier == "pictures" or TIERS[e] == "text"]
 bad = [e for e in experts if e not in TIERS]
@@ -96,6 +110,32 @@ def run_claude(e):
         if d and "findings" in d:
             json.dump(d, open(os.path.join(rnd, "findings_%s.json" % e), "w", encoding="utf-8"), indent=1); out["ok"] = True; out.pop("error", None); break
         out["error"] = "the reply was not the JSON asked for"; prompt += "\n\nYour last reply was not a JSON object. Reply with the JSON object only."
+    return out
+
+
+def run_cmd(e):
+    """Any program that takes a prompt and prints an answer (another AI's command-line tool, a local model): one run per expert."""
+    text = open(os.path.join(rnd, "PASTE_%s.md" % e), encoding="utf-8").read()
+    if e == "qa":
+        for o in ORDER[:-1]:
+            fp = os.path.join(rnd, "findings_%s.json" % o)
+            if os.path.exists(fp): text += "\n\n## findings_%s.json\n" % o + open(fp, encoding="utf-8-sig").read()
+    text += "\n\nYour whole reply must be the JSON object and nothing else."
+    pf =os.path.join(rnd, "prompt_%s.txt" % e); out = {"expert": e, "ok": False}
+    pics = " ".join('"%s"' % os.path.join(rnd, "evidence", f) for f in pages) if TIERS[e] == "pictures" else ""
+    for attempt in (1, 2):
+        open(pf, "w", encoding="utf-8").write(text)
+        line = a.command.replace("{prompt_file}", '"%s"' % pf).replace("{pictures}", pics).replace("{folder}", '"%s"' % rnd)
+        t = time.time()
+        try: p = subprocess.run(line, shell=True, input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=rnd, timeout=1800)
+        except subprocess.TimeoutExpired: out["error"] = "no answer in 30 minutes"; break
+        out["seconds"] = round(time.time() - t)
+        try: d = parse(p.stdout or "")
+        except ValueError: d = None
+        if d and "findings" in d:
+            json.dump(d, open(os.path.join(rnd, "findings_%s.json" % e), "w", encoding="utf-8"), indent=1); out["ok"] = True; out.pop("error", None); break
+        out["error"] = "the reply was not the JSON asked for" if (p.stdout or "").strip() else "the command printed nothing (%s)" % ((p.stderr or "exit %d" % p.returncode).strip()[-200:])
+        text += "\n\nYour last reply was not a JSON object. Reply with the JSON object only."
     return out
 
 
@@ -187,23 +227,25 @@ if not a.merge_only:
         if a.provider == "anthropic_api" and not api_key(): sys.exit("REVIEW no key found. Set ANTHROPIC_API_KEY, or put the key in a one-line text file and name it with --key-file. Nothing was sent.")
         if a.provider == "openai_api" and not api_key() and "api.openai.com" in BASE: sys.exit("REVIEW no key found. Set OPENAI_API_KEY, or put the key in a one-line text file and name it with --key-file. Nothing was sent.")
         if a.provider == "claude_code" and not shutil.which("claude"): sys.exit("REVIEW the Claude Code program (\"claude\") is not installed or not on the path. Use --provider manual, or install Claude Code and sign in.")
+        if a.provider == "command" and not a.command: sys.exit("REVIEW --provider command needs --command \"<a command line that reads the brief and prints the reply>\".")
         est = sum(estimate(e) for e in todo)
         print("REVIEW will send to %s (model %s): %d expert(s), %s, about %d tokens of reading in all%s."
-              % ("Claude Code" if not API else BASE, a.model, len(todo), "%d pictures each for the picture experts" % len(pages) if any(TIERS[e] == "pictures" for e in todo) else "text only", est,
-                 "" if API else " (each expert also carries Claude Code's own overhead)"))
-        print("REVIEW what leaves this PC: the captions, the measurements" + (", and small still frames of the video" if any(TIERS[e] == "pictures" for e in todo) else "") + ". No video or sound file.")
+              % ("the command you named" if a.provider == "command" else "Claude Code" if not API else BASE, a.model or "its own", len(todo), "%d pictures each for the picture experts" % len(pages) if (pages and any(TIERS[e] == "pictures" for e in todo)) else "text only", est,
+                 "" if API or a.provider == "command" else " (each expert also carries Claude Code's own overhead)"))
+        if a.provider == "command": print("REVIEW where it goes after that is up to that program: a local model keeps it on this PC, a service's tool sends it to that service.")
+        print("REVIEW what leaves this PC: the captions, the measurements" + (", and small still frames of the video" if (pages and any(TIERS[e] == "pictures" for e in todo)) else "") + ". No video or sound file.")
         if est > a.token_budget: sys.exit("REVIEW stopped: that is over the budget of %d tokens. Raise --token-budget, or name fewer --experts." % a.token_budget)
         if not a.yes and input("REVIEW send it? (y/n) ").strip().lower() != "y": sys.exit("REVIEW nothing sent")
         first = [e for e in todo if e != "qa"]                      # the gate reads the others' findings, so it goes last
-        run = run_api if API else run_claude
+        run = run_api if API else run_cmd if a.provider == "command" else run_claude
         with ThreadPoolExecutor(max_workers=3) as ex: log = list(ex.map(run, first))
         if "qa" in todo: log.append(run("qa"))
         for r in log:
             print("REVIEW %-15s %s  %ss, %s tokens in, %s out%s" % (r["expert"], "ok" if r["ok"] else "FAILED: " + r.get("error", ""), r.get("seconds"),
                   r.get("tokens_in", "?"), r.get("tokens_out", "?"), ", $%.2f" % r["cost_usd"] if r.get("cost_usd") else ""))
         lp = os.path.join(rnd, "review_log.json"); old = json.load(open(lp)) if os.path.exists(lp) else []
-        json.dump(old + [{"when": time.strftime("%Y-%m-%d %H:%M"), "provider": a.provider, "model": a.model, "to": BASE if API else "claude", "sent": ["briefs", "facts.json", "transcript.txt", "house_rules.md"]
-                          + (["evidence (%d pictures)" % len(pages)] if any(TIERS[e] == "pictures" for e in todo) else []), "runs": log}], open(lp, "w"), indent=1)
+        json.dump(old + [{"when": time.strftime("%Y-%m-%d %H:%M"), "provider": a.provider, "model": a.model, "to": BASE if API else a.command.split()[0] if a.provider == "command" else "claude", "sent": ["briefs", "facts.json", "transcript.txt", "house_rules.md"]
+                          + (["evidence (%d pictures)" % len(pages)] if (pages and any(TIERS[e] == "pictures" for e in todo)) else []), "runs": log}], open(lp, "w"), indent=1)
 
 # ---- merge
 ACTIONS = json.load(open(os.path.join(rnd, "findings_schema.json"), encoding="utf-8"))["actions"]
@@ -248,5 +290,7 @@ if invalid: L += ["Not readable as JSON, ignored: " + ", ".join(invalid), ""]
 if dropped: L += ["Findings left out because they had no usable time or severity: %d (from %s)" % (len(dropped), ", ".join(sorted(set(dropped)))), ""]; print("REVIEW left out %d finding(s) with no usable time or severity" % len(dropped))
 open(os.path.join(rnd, "REVIEW.md"), "w", encoding="utf-8").write("\n".join(L))
 n = lambda g: sum(f["group"] == g for f in merged)
+if a.from_settings and n("yes"):
+    subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "review_decide.ps1"), rnd])
 print("REVIEW %d finding(s) from %d expert(s): %d the editor can fix, %d need your yes, %d for a person, %d source limits" % (len(merged), len(verdicts), n("auto"), n("yes"), n("person"), n("limit")))
 print("REVIEW wrote", os.path.join(rnd, "REVIEW.md"))

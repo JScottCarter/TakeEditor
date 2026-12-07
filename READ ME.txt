@@ -227,7 +227,7 @@ EDIT, CHECK AND FIX BY ITSELF (Edit Take (auto fix).bat, or agent_edit.py)
   was tried and dropped, what is left for a person. No AI is used and nothing leaves the PC.
 
 REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.py)
-  python review_run.py <edit folder> [--provider manual|claude_code|anthropic_api|openai_api] [--tier text|pictures] [--experts a,b]
+  python review_run.py <edit folder> [--provider manual|claude_code|anthropic_api|openai_api|command] [--tier text|pictures] [--experts a,b]
   The PC measures; the AI only judges. review_packet.py writes <edit>\review\round_1: facts.json (the check, every
   shot, cut and caption, levels, where speech and script differ), transcript.txt, house_rules.md, small pages of
   the check's picture sheet, and a brief per expert: showrunner, copy-editor, sound-engineer (text only),
@@ -254,7 +254,27 @@ REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.
   edit was built with>. It makes the fixes the editor has a control for (caption breaks and times with the same
   words, a shot's size, level on a span, a pause the check measured, and what you ticked), builds a new folder, and
   keeps it only if the check is no worse. What it could not do is listed in the REVIEW text.
-  Not built yet: look changes from the colorist, moving a shot change, other AI programs.
+  The colorist may move these look sliders a little without asking (Exposure 0.3, Contrast 15, Highlights and
+  Shadows 20, Whites and Blacks 15, Clarity 10, Vibrance 15, Saturation 10, Temperature 400, Tint 8, Sharpening
+  15, Noise Reduction 10, either way from where the look has them); a bigger change is cut down to that. The look
+  file itself is never changed: the change lives in that edit (make_edit.py --look-tweak / --cam2-tweak-add).
+  A change for every camera grades the whole take again (slow); one for the second camera only is quick.
+    command      any other program that reads a prompt and prints an answer: another AI's command-line tool, or a
+                 local model. --command "<command line>": the brief goes to its standard input; {prompt_file} is
+                 a file with the same text, {pictures} the sheet pages, {folder} the round folder. Example with a
+                 model on this PC: --command "ollama run <model>". Tested with a stand-in program only; the
+                 command lines of Codex and Copilot are not checked here, so put in the one their own help gives.
+
+EDIT AND REVIEW IN ONE GO (Edit Take (with review).bat, or agent_edit.py --ai <provider>)
+  python agent_edit.py <take.mp4> --ai claude_code [--ai-rounds 2] [--ask] [-- <make_edit options>]
+  First the fixes a computer can make with no AI. Then the experts read the kept edit, the editor makes the fixes
+  they ask for that change no words, and the round is kept only if the check is no worse. --ai-rounds 2: the gate
+  then looks once more, at the changed stretches only (20 s each side, no pictures, and it is told what is already
+  known). --ask: what would change the words opens the yes/no window, and what you tick is applied.
+  Review Edit (AI).bat reviews an edit folder that is already built and changes nothing in it.
+  Settings, so you need not type them: editor_settings.json in the editor's folder or beside the takes folder (copy
+  editor_settings.example.json): ai (off, claude_code, anthropic_api, openai_api, command), ai_model, ai_url,
+  ai_command, ai_tier (text or pictures), ai_experts, ai_rounds, rounds, token_budget. No key ever goes in it.
 
 HAND THE EDIT TO ANOTHER EDITOR (export_timeline.py)
   python export_timeline.py <edit folder> [--shape 16x9] [--raw]

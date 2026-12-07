@@ -34,7 +34,22 @@ ap.add_argument("--rounds", type=int, default=3)
 ap.add_argument("--shapes", default="16x9,9x16")
 ap.add_argument("--review", help="a review round folder (<edit>\\review\\round_1, after review_run.py): the experts' fixes the editor can make are applied to "
                                   "that edit (give it as --from). Nothing that changes words is applied")
+ap.add_argument("--ai-default", help="the provider to use when neither --ai nor editor_settings.json names one (the with-review .bat)")
+ap.add_argument("--ask", action="store_true", help="when the experts ask for something that changes the words, open the yes/no window and apply what you tick")
+ap.add_argument("--ai-command", help="for --ai command: see review_run.py --command")
+ap.add_argument("--ai", choices=["off", "claude_code", "anthropic_api", "openai_api", "command"], help="when the local fixes are done, send the kept edit to the expert reviewers with this "
+                "provider (review_run.py) and apply the fixes they ask for that change no words. Default: off, or \"ai\" in editor_settings.json")
+ap.add_argument("--ai-model"); ap.add_argument("--ai-url"); ap.add_argument("--ai-tier", choices=["text", "pictures"]); ap.add_argument("--ai-experts")
+ap.add_argument("--ai-rounds", type=int, help="1: one review. 2: after its fixes, the gate alone looks again at what changed (default 1)")
+ap.add_argument("--token-budget", type=int)
 a = ap.parse_args(argv)
+SET = {}
+for sp_ in (os.path.join(HERE, "editor_settings.json"), os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(a.take))), "editor_settings.json")):
+    if os.path.exists(sp_): SET.update(json.load(open(sp_, encoding="utf-8-sig")))       # the project's file wins over the editor's
+for k_, d_ in (("ai", "off"), ("ai_model", None), ("ai_url", None), ("ai_command", None), ("ai_tier", "text"), ("ai_experts", None), ("ai_rounds", 1), ("token_budget", 120000)):
+    if getattr(a, k_) is None: setattr(a, k_, SET.get(k_, d_))
+if "rounds" in SET and "--rounds" not in argv: a.rounds = int(SET["rounds"])
+if a.ai == "off" and a.ai_default and "ai" not in SET and "--ai" not in argv: a.ai = a.ai_default
 take = os.path.abspath(a.take)
 base = os.path.splitext(os.path.basename(take))[0]
 project = os.path.dirname(os.path.dirname(take))
@@ -54,9 +69,11 @@ def pull(args, name, default=None):
 
 
 state = {"cut": [c for c in (pull(extra, "--cut") or "").split(",") if c.strip()],
-         "lift": float(pull(extra, "--cam2-lift", "1.0")), "nopc": [], "late": {}, "pick": {}, "shot": [], "gain": [], "caps": [], "join": []}
+         "lift": float(pull(extra, "--cam2-lift", "1.0")), "nopc": [], "late": {}, "pick": {}, "shot": [], "gain": [], "caps": [], "join": [], "ltweak": {}, "c2tweak": {}}
 for n_ in ("--out", "--shapes", "--no-watch", "--plan-only"):
     if n_ in extra: sys.exit("AGENT %s is set by the loop itself; leave it out" % n_)
+if a.start and os.path.exists(os.path.join(a.start, "agent_state.json")):          # a round this loop kept: carry on from what it had decided
+    state = json.load(open(os.path.join(a.start, "agent_state.json"), encoding="utf-8"), object_hook=lambda d: {(int(k) if k.lstrip("-").isdigit() else k): v for k, v in d.items()})
 LOG = []                                 # everything decided, in order
 
 
@@ -73,6 +90,8 @@ def make_args(st, folder=None):
         json.dump({"gain": st["gain"], "captions": st["caps"]}, open(fx, "w", encoding="utf-8"), indent=1); args += ["--fixes", fx]
     if st["cut"]: args += ["--cut", ",".join(st["cut"])]
     if abs(st["lift"] - 1.0) > 1e-6: args += ["--cam2-lift", "%.3f" % st["lift"]]
+    if st.get("ltweak"): args += ["--look-tweak=" + ",".join("%s=%g" % kv for kv in sorted(st["ltweak"].items()))]
+    if st.get("c2tweak"): args += ["--cam2-tweak-add=" + ",".join("%s=%g" % kv for kv in sorted(st["c2tweak"].items()))]
     if st["nopc"]: args += ["--no-pause-cut=" + ",".join("%.2f" % t for t in st["nopc"])]
     if st["late"]: args += ["--late-add=" + ",".join("%d=%.3f" % kv for kv in sorted(st["late"].items()))]
     if st["pick"]: args += ["--pick-gain=" + ",".join("%d=%+.1f" % kv for kv in sorted(st["pick"].items()))]
@@ -80,6 +99,10 @@ def make_args(st, folder=None):
 
 
 key_of = {}
+# How far the colorist may move a slider from where the look has it, without asking. The look is the owner's: these are
+# corrections, not a new look. Sliders not listed (blur, focus, tint colours, vignette) are the owner's alone.
+TWEAK = {"Exposure": 0.3, "Contrast": 15, "Highlights": 20, "Shadows": 20, "Whites": 15, "Blacks": 15, "Clarity": 10, "Vibrance": 15,
+         "Saturation": 10, "Temperature": 400, "Tint": 8, "Sharpening": 15, "Noise Reduction": 10}
 REFUSED = []                                           # fixes the build itself turned down, as it printed them
 
 
@@ -129,7 +152,7 @@ def check(folder):
     return json.load(open(f["qa"], encoding="utf-8"))
 
 
-score = lambda q: (q["fails"], q["warns"])
+score = lambda q: (q["fails"], q["warns"], len(q.get("dead", [])) + len(q.get("short", [])))     # one warning line can hold several pauses: fixing one of them counts
 def shorts(pl):
     """shots under 3 s, counting shots carried through a cut as one"""
     runs = []
@@ -158,6 +181,9 @@ def dead_fix(e0, e1, segs):
     return (c0, c1) if c1 - c0 >= 0.3 else None
 
 
+def facts_of(rnd): return json.load(open(os.path.join(rnd, "facts.json"), encoding="utf-8"))
+
+
 def propose_review(rnd, q, folder):
     """the experts' findings the editor can act on without a yes -> the same kind of list as propose(); and what it left"""
     f = files(folder); segs = json.load(open(f["segs"]))["segs"]
@@ -184,6 +210,18 @@ def propose_review(rnd, q, folder):
                 if not (T and A and B): note = "those times fall in a cut or a pickup"
                 else: acts.append(("rv capt %.1f" % T[0], "%s: caption at %s shown %s to %s" % (who, mm(float(ac["t"])), mm(float(ac["t0"])), mm(float(ac["t1"]))), "render",
                                    lambda st, e={"t": round(T[0], 2), "t0": round(A[0], 2), "t1": round(B[0], 2)}: st.update(caps=st["caps"] + [e])))
+            elif ty in ("look_tweak", "cam2_tweak"):
+                c2 = ty == "cam2_tweak"; fx = facts_of(rnd); now = dict(fx.get("look_sliders") or {})
+                if c2: now.update((fx.get("second_camera") or {}).get("tweak") or {})
+                name = next((k for k in TWEAK if k.lower() == str(ac.get("slider", "")).strip().lower()), None)
+                if c2 and not fx.get("second_camera"): note = "this edit has no second camera"
+                elif not name or name not in now: note = "not a slider the editor may change (it may change: %s)" % ", ".join(TWEAK)
+                else:
+                    want = float(ac["value"]); v = max(now[name] - TWEAK[name], min(now[name] + TWEAK[name], want))
+                    if abs(v - now[name]) < 1e-6: note = "that is the value it has"
+                    else: acts.append(("rv %s %s" % ("cam2look" if c2 else "look", name), "%s: %s %s %g -> %g%s%s" % (who, "second camera," if c2 else "the look, every camera,", name, now[name], v,
+                                        " (asked for %g: over the limit of %g either way)" % (want, TWEAK[name]) if abs(v - want) > 1e-6 else "", "" if c2 else "; the whole take is graded again"), "render",
+                                       lambda st, k_=name, v_=v, key_="c2tweak" if c2 else "ltweak": st[key_].update({k_: v_})))
             elif ty == "gain_span":
                 A, B = to_take(float(ac["t0"]), segs), to_take(float(ac["t1"]), segs); db = max(-6.0, min(6.0, float(ac["db"])))
                 if not (A and B) or A[1] != B[1]: note = "the span crosses a cut"
@@ -280,11 +318,67 @@ if a.start:
 else:
     cur = out + "_r0"; say("round 0: building %s" % cur); run_make(cur, state, [first])
 q = check(cur)
-say("round 0 check: %d fail, %d warn" % score(q))
+say("round 0 check: %d fail, %d warn" % score(q)[:2])
 tried, kept, dropped, n = set(), [], [], 0
 rev_left, rev_keys, yes_keys = [], set(), set()
-while n < a.rounds:
+ai_done, waiting, limit, raised = 0, [], a.rounds, []
+asked, answered = False, ""
+
+
+def ask_experts(folder, only_gate):
+    """review_run.py on the kept edit, in the next free round folder there. Returns that folder, or None if nothing came back."""
+    k = 1
+    while os.path.exists(os.path.join(folder, "review", "round_%d" % k)): k += 1
+    rnd = os.path.join(folder, "review", "round_%d" % k)
+    cmd = [sys.executable, os.path.join(HERE, "review_run.py"), folder, "--round", str(k), "--provider", a.ai, "--tier", a.ai_tier, "--yes", "--token-budget", str(a.token_budget), "--shape", first]
+    if a.ai_model: cmd += ["--model", a.ai_model]
+    if a.ai_url: cmd += ["--api-url", a.ai_url]
+    if a.ai_command: cmd += ["--command", a.ai_command]
+    if only_gate:
+        os.makedirs(os.path.join(folder, "review"), exist_ok=True); sl = os.path.join(folder, "review", "second_look_%d.json" % k)
+        around = []
+        for w_ in kept:
+            try: around.append(float(key_of.get(w_, "").split()[-1]))          # a fix's key ends in its take second, when it has one place
+            except (ValueError, IndexError): pass
+        json.dump({"changes": kept, "around_take": around, "already_raised": raised}, open(sl, "w", encoding="utf-8"), indent=1)
+        cmd += ["--experts", "qa", "--second-look", sl]
+    elif a.ai_experts: cmd += ["--experts", a.ai_experts]
+    say("asking the experts (%s%s): %s" % (a.ai, ", the gate only, on what changed" if only_gate else "", rnd))
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    for line in p.stdout:
+        if line.startswith(("REVIEW", "PACKET all")): print("  " + line.rstrip()[:220], flush=True); LOG.append(time.strftime("%H:%M:%S ") + line.rstrip()[:220])
+    if p.wait() != 0 or not os.path.exists(os.path.join(rnd, "findings.json")): say("the review did not finish: the edit stays as it is"); return None
+    return rnd
+
+
+while True:
     acts = propose(q, cur)
+    acts = [x for x in acts if x[0] not in tried]
+    if not acts and a.ai != "off" and not a.review and ai_done < int(a.ai_rounds) and (ai_done == 0 or kept):
+        rnd_ = ask_experts(cur, ai_done > 0); ai_done += 1
+        if rnd_:
+            ra, rl_ = propose_review(rnd_, q, cur); rev_left += rl_
+            rev_keys = {x[0] for x in ra}; acts = [x for x in ra if x[0] not in tried]
+            fj = json.load(open(os.path.join(rnd_, "findings.json"), encoding="utf-8"))["findings"]
+            w_ = ["%d:%04.1f %s: %s" % (f_["t0"] // 60, f_["t0"] % 60, f_["action"]["type"], f_["what"][:200]) for f_ in fj if f_.get("group") == "yes"]
+            if w_: waiting, waiting_round, waiting_edit, waiting_q = w_, rnd_, cur, q        # a later look with none does not wipe the first one's
+            status = {"auto": "the editor's to fix", "yes": "waiting for the owner's yes", "person": "left to the owner", "limit": "source limit"}
+            raised += ["%d:%04.1f %s (%s)" % (f_["t0"] // 60, f_["t0"] % 60, f_["what"][:110], status.get(f_.get("group"), "known")) for f_ in fj]
+            say("the review: %d fix(es) the editor can make, %d it cannot, %d wait for your yes" % (len(ra), len(rev_left), len(w_)))
+            if acts: limit = max(limit, n + 1)
+    if not acts and a.ask and waiting and not asked:      # what changes the words: the owner's yes or no, in a window
+        asked = True; dp_ = os.path.join(waiting_round, "decisions.json")
+        if not os.path.exists(dp_):
+            say("%d thing(s) wait for your yes: a window is open for your answers" % len(waiting))
+            subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "review_decide.ps1"), waiting_round])
+        if os.path.exists(dp_):
+            ans = [d_.get("answer") for d_ in json.load(open(dp_, encoding="utf-8-sig"))["decisions"]]
+            answered = "%d yes, %d no" % (ans.count("yes"), len(ans) - ans.count("yes")); say("your answers: " + answered); waiting = []
+            ra = [x for x in propose_review(waiting_round, waiting_q, waiting_edit)[0] if x[0].startswith("yes ")]
+            rev_keys |= {x[0] for x in ra}; yes_keys |= {x[0] for x in ra if x[0].startswith("yes cut")}
+            acts = [x for x in ra if x[0] not in tried]
+            if acts: limit = max(limit, n + 1)
+        else: say("the window was closed without answers: nothing that changes the words was done")
     if a.review and n == 0:                               # the experts' times are times in the edit they reviewed: round 0 only
         if not a.start or os.path.normcase(os.path.dirname(os.path.dirname(os.path.abspath(a.review)))) != os.path.normcase(cur):
             sys.exit("AGENT --review must be a round folder inside the edit given as --from")
@@ -295,6 +389,7 @@ while n < a.rounds:
     acts = [x for x in acts if x[0] not in tried]
     if not acts:
         say("nothing left that a computer can fix"); break
+    if n >= limit: break
     n += 1
     nxt = out + "_r%d" % n
     if os.path.exists(nxt): sys.exit("AGENT %s is already there: give another --out" % nxt)
@@ -333,6 +428,7 @@ while n < a.rounds:
     say("round %d check: %d fail, %d warn (before: %d fail, %d warn)" % (n, q2["fails"], q2["warns"], q["fails"], q["warns"]))
     if score(q2) < score(q) or (from_review and score(q2) <= score(q)):      # experts' fixes are not ones the check can count: no worse is enough
         state, cur, q = trial, nxt, q2; kept += chosen; say("round %d kept" % n)
+        json.dump(state, open(os.path.join(cur, "agent_state.json"), "w", encoding="utf-8"))     # so a later run can start --from this round
     else:
         os.rename(nxt, nxt + "_dropped"); dropped += [c + " (the check was %s)" % ("worse" if from_review else "no better") for c in chosen]; say("round %d dropped: the check was %s" % (n, "worse" if from_review else "no better"))
 
@@ -352,10 +448,12 @@ for s in shapes:
     kind = "TALL (phone)" if s == "9x16" else "WIDE (YouTube)"
     shutil.copy2(f["mp4"], os.path.join(watch, "%s %s - %s.mp4" % (ver, kind, base)))
     if os.path.exists(f["mp4"][:-4] + ".srt"): shutil.copy2(f["mp4"][:-4] + ".srt", os.path.join(watch, "%s %s - %s.srt" % (ver, kind, base)))
-review = ["REVIEW of %s (%s)" % (base, ver), "", "The check now: %d fail, %d warn. No AI was used; everything here was measured on this PC." % score(q), "",
+review = ["REVIEW of %s (%s)" % (base, ver), "", "The check now: %d fail, %d warn. %s" % (score(q)[:2] + ("No AI was used; everything here was measured on this PC." if a.ai == "off" and not a.review else
+           "The check is measured on this PC; the reviewers' findings came from %s." % (a.ai if a.ai != "off" else "the review you ran"),)), "",
           "Fixed by the loop:"] + (["  " + k for k in kept] or ["  nothing"]) + ["", "Tried and dropped:"] + (["  " + d for d in dropped] or ["  nothing"]) + \
          (["", "From the experts, not done by the editor:"] + ["  " + r for r in rev_left] if rev_left else []) + \
-         ["", "Left for a person (the check's own lines):"] + (["  %s  %s" % tuple(r) for r in left] or ["  nothing"]) + \
+         (["", "Waiting for your yes (they change the words). To answer: run review_decide.ps1 on " + waiting_round + ", then agent_edit.py with --from " + waiting_edit + " and --review that folder:"]
+          + ["  " + w for w in waiting] if waiting else []) +          (["", "Your answers on what changes the words: " + answered] if answered else []) +          ["", "Left for a person (the check's own lines):"] + (["  %s  %s" % tuple(r) for r in left] or ["  nothing"]) + \
          ["", "To build this edit again by hand: make_edit.py \"%s\" %s" % (take, " ".join('"%s"' % v if " " in v else v for v in make_args(state, final))),
           "", "The check cannot hear or judge a performance. Watch it once."]
 open(os.path.join(watch, "%s REVIEW - %s.txt" % (ver, base)), "w", encoding="utf-8").write("\n".join(review) + "\n")

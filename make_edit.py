@@ -29,6 +29,8 @@ ap.add_argument("--look", help="a look name or file (default: the one picked in 
 ap.add_argument("--no-grade", action="store_true", help="cut the take as recorded (no look)")
 ap.add_argument("--shapes", default="16x9,9x16")
 ap.add_argument("--cam2-tweak", default="Sharpening=15,Clarity=8,Shadows=25,Blacks=-4,Contrast=40", help="look sliders changed for the second camera only (Name=value,...); '' for none")
+ap.add_argument("--look-tweak", default="", help="look sliders changed for this edit only, every camera (Name=value,...): the review loop's small corrections. The look file is not changed")
+ap.add_argument("--cam2-tweak-add", default="", help="more slider changes for the second camera, on top of --cam2-tweak (the review loop)")
 ap.add_argument("--cam2-lift", type=float, default=1.0, help="second camera brighter (over 1) or darker before the look, when the check says the two faces differ in brightness")
 ap.add_argument("--pickup", action="append", default=[], help="t0-t1=<file.mp4>[@p0-p1]: replace take seconds t0-t1 with the same words from another "
                 "recording (a line read again later). The words are found in it, or give its seconds after @. Repeatable; one take only")
@@ -123,6 +125,18 @@ def used(pl, cam, shift=0.0, pad=0.75):
 
 
 look = json.load(open(a.look, encoding="utf-8")) if os.path.exists(a.look) else {}
+
+
+def tweaks(*parts):
+    """Name=value lists joined; a later one wins on the same slider"""
+    d = {}
+    for p in parts:
+        for kv in (p or "").split(","):
+            if "=" in kv: d[kv.split("=")[0].strip()] = kv.split("=")[1].strip()
+    return ",".join("%s=%s" % kv for kv in d.items())
+
+
+a.cam2_tweak = tweaks(a.look_tweak, a.cam2_tweak, a.cam2_tweak_add) if (a.look_tweak or a.cam2_tweak_add) else a.cam2_tweak
 # depth frames live outside OneDrive (a 12-minute take is 22,000 of them); TELEPROMPTER_DEPTH moves them (tests)
 DEPTH = os.environ.get("TELEPROMPTER_DEPTH") or os.path.join(os.environ.get("LOCALAPPDATA", ""), "Teleprompter", "depth")
 for take in a.takes:
@@ -173,6 +187,7 @@ for take in a.takes:
         picture = os.path.join(edit, base + "_graded_" + lookname + ".mp4")
         only = used(pl, 1, -pl.get("picture_late", 0.0))          # a late picture: the frames shown come later in the file
         stamp = {"take": [take, os.path.getmtime(take)], "look": {k: v for k, v in look.items() if not k.startswith("Vignette")}, "only": only, "focus": bool(blur), "v": 4}
+        if a.look_tweak: stamp["tweak"] = a.look_tweak
 
         def make():
             fj = focus_for(os.path.join(work, "face.json"), depth, os.path.join(work, "focus.json"))
@@ -180,6 +195,7 @@ for take in a.takes:
             print("GRADE applying the look '%s' to the %d s of the take the edit uses (%s)..." % (lookname, secs, minutes(secs * 30 / 14)), flush=True)
             cmd = [os.path.join(HERE, "grade_take.py"), "--", "--take", take, "--look", a.look, "--out", edit, "--only", only, "--depth", depth + "_head" if fj else depth]
             if fj: cmd += ["--focus", fj]
+            if a.look_tweak: cmd += ["--tweak", a.look_tweak]
             run(blend(*cmd))
             os.replace(os.path.join(edit, base + "_graded.mp4"), picture)
         graded(picture, stamp, make)
@@ -220,12 +236,14 @@ for take in a.takes:
         late = pk.get("picture_late", 0.0)
         only_p = "%.2f-%.2f" % (max(0.0, pk["p0"] + late - 0.75), pk["p1"] + late + 0.75)
         stamp_p = {"take": [pf, os.path.getmtime(pf)], "look": {k: v for k, v in look.items() if not k.startswith("Vignette")}, "only": only_p, "focus": bool(blur), "v": 4}
+        if a.look_tweak: stamp_p["tweak"] = a.look_tweak
 
         def make_p(pf=pf, pb=pb, wkp=wkp, depth_p=depth_p, pic=pic, only_p=only_p):
             fj = focus_for(os.path.join(wkp, "face.json"), depth_p, os.path.join(wkp, "focus.json"))
             print("GRADE applying the look '%s' to the pickup %s..." % (lookname, only_p), flush=True)
             cmd = [os.path.join(HERE, "grade_take.py"), "--", "--take", pf, "--look", a.look, "--out", wkp, "--only", only_p, "--depth", depth_p + "_head" if fj else depth_p]
             if fj: cmd += ["--focus", fj]
+            if a.look_tweak: cmd += ["--tweak", a.look_tweak]
             run(blend(*cmd))
             os.replace(os.path.join(wkp, pb + "_graded.mp4"), pic)
         graded(pic, stamp_p, make_p)

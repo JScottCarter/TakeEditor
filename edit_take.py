@@ -269,6 +269,7 @@ tail = max(nf, int(min(a.hold, 0.6) * FS)) if a.end >= last_word else nf      # 
 tail = min(tail, len(x))
 x[-tail:] *= np.linspace(1, 0, tail) ** 2
 FIX = json.load(open(a.fixes, encoding="utf-8")) if a.fixes else {}
+GAINS = []
 for g0, g1, gdb in FIX.get("gain", []):                        # a soft or loud line a reviewer measured: that span only, eased in and out
     _e, span = 0.0, None
     for kind, s0, s1, i_, gap in segs:
@@ -277,7 +278,16 @@ for g0, g1, gdb in FIX.get("gain", []):                        # a soft or loud 
     if not span or span[1] - span[0] < 0.2: print("EDIT gain %.2f-%.2f not applied: not inside one kept piece" % (g0, g1)); continue
     gdb = max(-6.0, min(6.0, float(gdb))); i0, i1 = max(0, int(span[0] * FS)), min(len(x), int(span[1] * FS)); r_ = min(int(0.08 * FS), (i1 - i0) // 2)
     env = np.ones(i1 - i0, np.float32); env[:r_] = np.linspace(0, 1, r_); env[-r_:] = np.linspace(1, 0, r_)
-    x[i0:i1] *= 10 ** (gdb * env / 20); print("EDIT gain %+.1f dB on %.2f-%.2f (asked by the review)" % (gdb, span[0], span[1]))
+    GAINS.append((i0, i1, 10 ** (gdb * env / 20))); print("EDIT gain %+.1f dB on %.2f-%.2f (asked by the review)" % (gdb, span[0], span[1]))
+
+
+def lift(v):
+    """the review's level fixes, on the FINISHED voice: put on before the mastering, the leveller took them back out (Dec 6)"""
+    for i0, i1, g in GAINS: v[i0:i1] = v[i0:i1] * g[:max(0, min(i1, len(v)) - i0)]
+    return limit(v, FS) if GAINS else v
+
+
+
 voice_raw = os.path.join(build, name + "_voice_raw.wav")       # the cut as recorded, before any processing (the hand-off)
 w = wave.open(voice_raw, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
 w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
@@ -288,6 +298,7 @@ for _ in range(2):
     if abs(now - a.lufs) < 0.3:
         break
     y = limit(y * 10 ** ((a.lufs - now) / 20), FS)
+y = lift(y)
 after = loudness(y, FS)
 voice = os.path.join(build, name + "_voice.wav")
 w = wave.open(voice, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
@@ -305,6 +316,12 @@ if a.clean:
     print("EDIT " + (r.stdout.strip() or r.stderr.strip()[-300:]))
     if r.returncode == 0:
         voice = cleaned
+        if GAINS:
+            w = wave.open(cleaned); nch_, fs_ = w.getnchannels(), w.getframerate(); c_ = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768; w.close()
+            if nch_ == 1 and fs_ == FS:
+                c_ = lift(c_.copy()); w = wave.open(cleaned, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
+                w.writeframes((np.clip(c_, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
+            else: print("EDIT gain not applied: the cleaned voice is not in the form expected")
 if a.voice:
     given = mixdown(os.path.abspath(a.voice), os.path.join(build, "_given_voice.wav"), FS, mono=True)
     os.remove(os.path.join(build, "_given_voice.wav"))
