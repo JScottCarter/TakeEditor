@@ -138,8 +138,8 @@ $send.Add_Click({ Send-Answer "y" })
 $nosend.Add_Click({ Send-Answer "n" })
 $stop.Add_Click({ $S.stopped = $true; Stop-Work })
 $close.Add_Click({ $form.Close() })
-$notes.Add_Click({ Start-Process -FilePath $S.notes })
-$folder.Add_Click({ Start-Process -FilePath (Join-Path $Edit "review") })
+$notes.Add_Click({ $form.TopMost = $false; Start-Process -FilePath $S.notes })
+$folder.Add_Click({ $form.TopMost = $false; Start-Process -FilePath (Join-Path $Edit "review") })
 $form.Add_FormClosing({ $timer.Stop(); Stop-Work })
 
 $timer = New-Object Windows.Forms.Timer
@@ -166,5 +166,8 @@ $timer.Add_Tick({
     if ($S.asked -and -not $S.answered -and $Test) { if (-not $S.shotAsk) { $S.shotAsk = $true; Save-Shot "ask" }; if ($Test -eq "y") { $send.PerformClick() } else { $nosend.PerformClick() } }
     if ($gone) { if ($S.rest) { $details.AppendText($S.rest); Read-Line $S.rest.TrimEnd(); $S.rest = "" }; Finish }
 })
+# The Teleprompter's windows stay on top of everything, so this one must too, or it opens hidden behind them (seen Dec 7).
+$form.TopMost = $true
+$form.Add_Shown({ $form.Activate(); $form.BringToFront() })
 $timer.Start()
 [void]$form.ShowDialog()

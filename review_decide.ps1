@@ -26,7 +26,7 @@ function Get-Ask($f) {
 
 $form = New-Object Windows.Forms.Form
 $form.Text = "Review: these change the words. Tick the ones you want."
-$form.Size = New-Object Drawing.Size(980, 640); $form.StartPosition = "CenterScreen"
+$form.Size = New-Object Drawing.Size(980, 640); $form.StartPosition = "CenterScreen"; $form.TopMost = $true
 $form.Font = New-Object Drawing.Font("Segoe UI", 10)
 $panel = New-Object Windows.Forms.FlowLayoutPanel
 $panel.Dock = "Fill"; $panel.AutoScroll = $true; $panel.FlowDirection = "TopDown"; $panel.WrapContents = $false; $panel.Padding = New-Object Windows.Forms.Padding(12)
