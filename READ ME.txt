@@ -286,12 +286,12 @@ HAND THE EDIT TO ANOTHER EDITOR (export_timeline.py)
   Sound fixed elsewhere comes back with: make_edit.py <take> --voice <fixed.wav> (same length).
 
 RENDER THE EDIT WITH FFMPEG INSTEAD OF BLENDER (ffmpeg_render.py)
-  python ffmpeg_render.py <edit folder> [--shape 16x9] [--gpu] [--raw] [--compare]
+  python ffmpeg_render.py <edit folder> [--shape 16x9] [--cpu] [--raw] [--compare]
   Renders an edit that make_edit.py has already built, from the edit's own data (every piece's file, frames,
   enlargement and centre, the vignette, the ending, the finished voice), so the two engines cannot disagree on the
-  cut. --gpu encodes on an NVIDIA card (NVENC): far less processor load. --compare measures the result against
+  cut. It encodes on an NVIDIA card (NVENC) when there is one, else on the processor (--cpu forces that). --compare measures the result against
   Blender's video. Measured Dec 6 on an 11 minute edit: the same 19,774 frames, same loudness, no frame that
-  differs to the eye; about 2.5 minutes with --gpu, about 11 on the processor (while another render was running).
+  differs to the eye; about 2.5 minutes on the card, about 11 on the processor (while another render was running).
   Not in it yet: the look itself (it uses the graded files Blender made, or none with --raw), the 5 frame
   dissolve of a carried shot (a plain cut here), and the tall video's captions are drawn by ffmpeg in a
   similar style, not checked against Blender's. Planning and checking still need Blender.

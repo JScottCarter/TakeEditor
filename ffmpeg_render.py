@@ -1,6 +1,6 @@
 """The edit rendered by ffmpeg instead of Blender: the same pieces, framing, vignette, ending, captions and voice.
 
-  python ffmpeg_render.py <edit folder> [--shape 16x9] [--raw] [--out <file.mp4>] [--compare]
+  python ffmpeg_render.py <edit folder> [--shape 16x9] [--cpu] [--raw] [--out <file.mp4>] [--compare]
 
 It reads what the edit already decided (<edit>\\_build\\<name>_segs.json, written by edit_take.py: every piece of
 picture with its file, frames, enlargement and centre; the finished voice) and only renders. Nothing is planned or
@@ -20,7 +20,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
 ap.add_argument("edit"); ap.add_argument("--shape", default="16x9"); ap.add_argument("--take"); ap.add_argument("--raw", action="store_true")
 ap.add_argument("--out"); ap.add_argument("--compare", action="store_true"); ap.add_argument("--crf", type=int, default=18)
-ap.add_argument("--gpu", action="store_true", help="encode on an NVIDIA card (NVENC) instead of the processor: much less processor load; a little larger file for the same picture")
+ap.add_argument("--gpu", action="store_true", help="(the default now) encode on an NVIDIA card (NVENC) when there is one")
+ap.add_argument("--cpu", action="store_true", help="encode on the processor (libx264) even when an NVIDIA card is there")
 a = ap.parse_args()
 edit = os.path.abspath(a.edit)
 
@@ -40,6 +41,10 @@ total = sum(p["n"] for p in parts)
 out = os.path.abspath(a.out or os.path.join(edit, name + "_ffmpeg.mp4"))
 work = os.path.join(edit, "_build", "ffmpeg_" + name); os.makedirs(work, exist_ok=True)
 t_start = time.time()
+# The card is the default (Dec 6: about four times faster here, same picture). No NVIDIA card, or a driver that refuses: the processor.
+a.gpu = not a.cpu and subprocess.run([FF, "-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:r=30", "-frames:v", "3", "-c:v", "h264_nvenc", "-f", "null", "-"],
+                                     capture_output=True).returncode == 0
+print("FFMPEG encoding on %s" % ("the graphics card (NVENC)" if a.gpu else "the processor (libx264)" + ("" if a.cpu else ": no NVIDIA encoder answered")), flush=True)
 ENC_MID = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "constqp", "-qp", "12"] if a.gpu else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "10"]
 ENC_OUT = ["-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", str(a.crf + 6), "-b:v", "0"] if a.gpu else ["-c:v", "libx264", "-preset", "medium", "-crf", str(a.crf)]
 
