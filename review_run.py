@@ -63,6 +63,14 @@ def parse(text):
     return json.loads(m.group(0)) if m else None
 
 
+def num(v):
+    """A time as experts write it: 127.4, "127.4" or "2:07.4"."""
+    if isinstance(v, bool): return None
+    if isinstance(v, (int, float)): return float(v)
+    m = re.fullmatch(r"\s*(?:(\d+):)?(-?\d+(?:\.\d+)?)\s*s?\s*", v) if isinstance(v, str) else None
+    return (int(m.group(1) or 0) * 60 + float(m.group(2))) if m else None
+
+
 def run_claude(e):
     exe = shutil.which("claude")
     brief = open(os.path.join(rnd, "briefs", e + ".md"), encoding="utf-8").read()
@@ -199,7 +207,7 @@ if not a.merge_only:
 
 # ---- merge
 ACTIONS = json.load(open(os.path.join(rnd, "findings_schema.json"), encoding="utf-8"))["actions"]
-all_f, verdicts, invalid = [], {}, []
+all_f, verdicts, invalid, dropped = [], {}, [], []
 for e in ORDER:
     p = os.path.join(rnd, "findings_%s.json" % e)
     if not os.path.exists(p): continue
@@ -208,10 +216,14 @@ for e in ORDER:
     if not d: invalid.append(e); continue
     verdicts[e] = d.get("verdict")
     for f in d.get("findings", []):
-        act = f.get("action") or {"type": "none"}
-        if not isinstance(f.get("t0"), (int, float)) or f.get("severity") not in ("fail", "warn", "note"): continue
+        act = dict(f.get("action") or {"type": "none"}); t0 = num(f.get("t0")); t1 = num(f.get("t1"))
+        if t0 is None or f.get("severity") not in ("fail", "warn", "note"): dropped.append(e); continue
+        for k in ("t", "t0", "t1", "to", "db"):
+            if k in act: act[k] = num(act[k]) if num(act[k]) is not None else act.pop(k) and None
+        act = {k: v for k, v in act.items() if v is not None}
+        if act.get("type") == "gain_span" and e in ("colorist", "picture-editor"): act = {"type": "none", "was": act}   # gain is sound, not picture
         if act.get("type") not in ACTIONS or any(k not in act for k in ACTIONS[act["type"]] if k != "words"): act = {"type": "none", "was": act}
-        all_f.append({"by": [e], "severity": f["severity"], "t0": float(f["t0"]), "t1": float(f.get("t1") or f["t0"]), "what": f.get("what", ""),
+        all_f.append({"by": [e], "severity": f["severity"], "t0": t0, "t1": t1 if t1 is not None else t0, "what": f.get("what", ""),
                       "evidence": f.get("evidence", ""), "source_limit": bool(f.get("source_limit")) and str(f.get("source_limit")).lower() != "false", "action": act})
 all_f.sort(key=lambda f: f["t0"])
 rank = {"fail": 0, "warn": 1, "note": 2}
@@ -233,6 +245,7 @@ for g, title in (("auto", "The editor can fix these itself"), ("yes", "These nee
     L += ["## %s (%d)" % (title, len(fs))] + ["- %s %s [%s, %s%s] %s" % (mmss(f["t0"]), f["severity"].upper(), "+".join(f["by"]), f["action"]["type"],
           "".join(" %s=%s" % (k, str(v).replace("\n", "/")) for k, v in f["action"].items() if k not in ("type", "was")), f["what"]) for f in fs] + [""]
 if invalid: L += ["Not readable as JSON, ignored: " + ", ".join(invalid), ""]
+if dropped: L += ["Findings left out because they had no usable time or severity: %d (from %s)" % (len(dropped), ", ".join(sorted(set(dropped)))), ""]; print("REVIEW left out %d finding(s) with no usable time or severity" % len(dropped))
 open(os.path.join(rnd, "REVIEW.md"), "w", encoding="utf-8").write("\n".join(L))
 n = lambda g: sum(f["group"] == g for f in merged)
 print("REVIEW %d finding(s) from %d expert(s): %d the editor can fix, %d need your yes, %d for a person, %d source limits" % (len(merged), len(verdicts), n("auto"), n("yes"), n("person"), n("limit")))

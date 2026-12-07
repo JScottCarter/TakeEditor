@@ -33,11 +33,11 @@ ACTIONS = {   # the only things the editor can do with a finding; "words" marks 
                               "You may leave off up to three of its first or last words: they move to the caption before or after. Anything else is refused"},
     "caption_time": {"t": "second the caption shows now", "t0": "new start", "t1": "new end"},
     "look_tweak": {"slider": "a look slider's name", "value": "number"}, "cam2_tweak": {"slider": "a look slider's name", "value": "number"},
-    "gain_span": {"t0": "second", "t1": "second", "db": "decibels"},
+    "gain_span": {"t0": "second", "t1": "second", "db": "decibels of voice level: sound only, never picture brightness"},
     "cut": {"t0": "second", "t1": "second", "words": True}, "caption_text": {"t": "second the caption shows", "text": "the corrected words", "words": True},
     "pickup_needed": {"t0": "second", "t1": "second", "words": True}}
 SCHEMA = {"verdict": "ship | first_pass | no", "summary": "two sentences at most",
-          "findings": [{"severity": "fail | warn | note", "t0": "second in the video", "t1": "second in the video (same as t0 for a moment)",
+          "findings": [{"severity": "fail | warn | note", "t0": 127.4, "t1": 130.4, "times": "REMOVE THIS LINE. Every time, here and in an action, is a bare number of seconds in the video (127.4), not text and not 2:07; t1 equals t0 for a single moment",
                         "what": "what is wrong, in one or two plain sentences", "evidence": "the fact or page you saw it in",
                         "source_limit": "true when no software fix exists (camera, room, performance)",
                         "action": {"type": "one of: " + ", ".join(ACTIONS), "...": "that action's fields"}}]}
