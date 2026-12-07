@@ -20,7 +20,7 @@ The experts: showrunner, copy-editor, sound-engineer (text only), picture-editor
 qa (text, the pages, and the other experts' findings: the last word). Their briefs are the .md files in experts\\ (or
 .claude\\agents\\); add or remove a file to change the panel.
 """
-import argparse, glob, json, os, re, sys, wave
+import argparse, glob, json, os, re, subprocess, sys, wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROLES = [("showrunner", "studio-producer", "text"), ("copy-editor", "copy-editor", "text"), ("sound-engineer", "sound-engineer", "text"),
@@ -81,6 +81,12 @@ a = ap.parse_args()
 SL = json.load(open(a.second_look, encoding="utf-8")) if a.second_look else None
 edit = os.path.abspath(a.edit)
 cands = glob.glob(os.path.join(edit, (a.take or "*") + "_" + a.shape + "_QA.json"))
+if not cands:                                    # an edit made before the check kept its numbers, or with --no-check: check it now
+    vids = [v for v in glob.glob(os.path.join(edit, (a.take or "*") + "_" + a.shape + ".mp4")) if os.path.exists(v[:-len(a.shape) - 5] + "_edit.json")]
+    if len(vids) == 1:
+        print("PACKET this edit has no check yet: checking the video first (a few minutes)...", flush=True)
+        subprocess.call([sys.executable, os.path.join(HERE, "qa_edit.py"), vids[0], "--plan", vids[0][:-len(a.shape) - 5] + "_edit.json"])
+        cands = glob.glob(os.path.join(edit, (a.take or "*") + "_" + a.shape + "_QA.json"))
 if len(cands) != 1: sys.exit("PACKET wanted one checked %s video in %s, found %d (build it with make_edit.py, or give --take)" % (a.shape, edit, len(cands)))
 name = os.path.basename(cands[0])[:-len("_QA.json")]; base = name[:-len(a.shape) - 1]
 Q = json.load(open(cands[0], encoding="utf-8"))
