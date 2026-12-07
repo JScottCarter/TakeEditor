@@ -310,10 +310,14 @@ while n < a.rounds:
             if not ok and key.startswith("dead"):        # the trim makes a short shot: carry the shot through the cut instead of changing it there
                 t3 = clone(trial); fn(t3); c0_, c1_ = [float(v) for v in t3["cut"][-1].split("-")]; t3["join"] = t3["join"] + [round((c0_ + c1_) / 2, 2)]
                 run_make(nxt, t3, [first], plan_only=True)
-                now_short = shorts(json.load(open(files(nxt)["plan"], encoding="utf-8")))
+                pl3 = json.load(open(files(nxt)["plan"], encoding="utf-8")); now_short = shorts(pl3)
+                if any(s.get("join_refused") and abs(s["t0"] - c1_) < 0.05 for s in pl3["shots"]):
+                    what += "; the shot could not be carried through the cut either, because he moves during that pause"
                 if now_short <= base_short:
                     ok = True; what += ", the shot carried through the cut (a short dissolve, no change of size)"
                     fn = lambda st, f=fn, m=t3["join"][-1]: (f(st), st.update(join=st["join"] + [m]))
+            if key.startswith("rv join") and not any(s.get("join") and abs(s["t0"] - float(key.split()[-1])) < 0.06 for s in json.load(open(files(nxt)["plan"], encoding="utf-8"))["shots"]):
+                say("round %d, not done: %s (he moves during that pause, so a dissolve would show)" % (n, what)); dropped.append(what + " (he moves during that pause)"); continue
             if not ok and key not in yes_keys:
                 say("round %d, not done: %s (it would leave %d shot(s) under 3 s)" % (n, what, now_short)); dropped.append(what + " (would make a shot under 3 s)"); continue
             base_short = now_short

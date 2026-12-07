@@ -509,9 +509,27 @@ for n_, pk in enumerate(pickups):          # the pickup is its own shot, in the 
     shots.append({"t0": pk["t0"], "t1": pk["t1"], "why": "pickup", "cam": 1, "pick": n_})
 shots.sort(key=lambda s: s["t0"])
 JOIN = [float(v) for v in a.join.split(",") if v.strip()]
+
+
+def moved(c0, c1, cam):
+    """How much of the picture differs between the last frame looked at before a cut and the first after it (0 to 1).
+    A dissolve over a cut only passes as one shot when he is where he was: a hand that moved shows as a ghost (Dec 6)."""
+    from PIL import ImageFilter
+    fl, off, rate = (frames2, lag, fps2) if cam == 2 else (frames, 0.0, fps)
+    at = [(int(os.path.basename(f)[:-4]) - 1) / rate + off for f in fl]
+    b4 = [(t, f) for f, t in zip(fl, at) if t <= c0 + 0.02]; af = [(t, f) for f, t in zip(fl, at) if t >= c1 - 0.02]
+    if not b4 or not af: return 1.0                    # (the list is in name order, which is not time order past frame 9999)
+    x, y = [np.asarray(Image.open(f).convert("L").filter(ImageFilter.GaussianBlur(3)), np.float32) for f in (max(b4)[1], min(af)[1])]
+    return float((np.abs(x - y) > 25).mean())
+
+
 for p_, s in zip(shots, shots[1:]):        # a cut the shot is carried through: same camera, same size, same framing
     c = next((c for c in cuts if abs(c[1] - s["t0"]) < 0.03 and abs(c[0] - p_["t1"]) < 0.03), None)
     if c and s["cam"] == p_["cam"] and "pick" not in s and "pick" not in p_ and any(c[0] - 0.3 <= t <= c[1] + 0.3 for t in JOIN):
+        mv = moved(c[0], c[1], s["cam"])
+        if mv > 0.02:
+            s["join_refused"] = round(mv, 3); print("PLAN the shot is not carried through the cut at %.2f: he moves during that pause (%.0f%% of the picture changes)" % (c[0], mv * 100))
+            continue
         s["join"] = True; s["why"] += ", same shot through the cut"
 
 # sizes. The source decides how far in it can go: a picture that already has to be enlarged to fill the frame
