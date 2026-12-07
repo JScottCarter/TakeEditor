@@ -389,6 +389,26 @@ def note_part(kind, st_, raw_file, shown, in_f, n_f, sh_, s_=1.0, cx=None, cy=No
                   "scale": float(s_), "cx": float(W_ / 2 if cx is None else cx), "cy": float(H_ / 2 if cy is None else cy), "W": int(W_), "H": int(H_)})
 
 
+SOFT = 5                                               # frames of dissolve where a shot is carried through a cut
+last = None                                            # the strip before: (strip, its file, the source frame after its last one, the shot)
+def carry(st, sh_):
+    """This piece carries on the shot before through a cut (plan "join"): the old picture runs a few frames into the
+    pause that was cut, underneath, and the new one fades in over it. Same framing, so it reads as one shot."""
+    if not (sh_ and sh_.get("join") and last and last[3] is not sh_ and abs(snap(sh_["t0"]) - k0) < 1.0 / fps): return
+    pst, pfile, pend, _ = last
+    tail = sed.strips.new_movie(("cam2tail_%02d" if pst.name.startswith("cam2") else "tail_%02d") % len(strips), pfile, channel=1, frame_start=cursor - pend)
+    tail.frame_offset_start = pend; tail.frame_offset_end = max(0, tail.frame_duration - (pend + SOFT))
+    tail.transform.scale_x = tail.transform.scale_y = pst.transform.scale_x
+    tail.transform.offset_x, tail.transform.offset_y = pst.transform.offset_x, pst.transform.offset_y
+    if pst in raw2: raw2.append(tail)
+    if pst in all2: all2.append(tail)
+    strips.append(tail)
+    st.blend_type = "ALPHA_OVER"
+    st.blend_alpha = 0.0; st.keyframe_insert("blend_alpha", frame=cursor)
+    st.blend_alpha = 1.0; st.keyframe_insert("blend_alpha", frame=cursor + SOFT)
+    print("EDIT soft cut at %.2f: the shot carries through (%d frame dissolve)" % (k0, SOFT))
+
+
 raw2, all2 = [], []                                    # second-camera strips: cut as recorded (no look applied), and all of them
 for k0, k1, sh, pi in parts:                           # one strip per piece, butted together (jump cuts, punch-ins)
     f0, f1 = int(round(k0 * fps)), int(round(k1 * fps))
@@ -408,7 +428,7 @@ for k0, k1, sh, pi in parts:                           # one strip per piece, bu
         if srcp == pk["file"]: raw2.append(st)             # as recorded beside a graded take: the plain lift, like an ungraded second camera
         print("EDIT shot %6.2f-%6.2f %-6s x%.2f  pickup %d" % (k0, k1, sh["size"], s_, pi + 1))
         note_part("pick", st, pk["file"], srcp, g0, f1 - f0, sh, s_, cx, cy, Wp, Hp)
-        strips.append(st); cursor += f1 - f0
+        strips.append(st); cursor += f1 - f0; last = None
         continue
     two = bool(sh and sh.get("cam") == 2 and C2 and os.path.exists(src2))
     if two:
@@ -424,6 +444,7 @@ for k0, k1, sh, pi in parts:                           # one strip per piece, bu
         st.transform.offset_y = (cy - H2 / 2) * s_
         if not a.picture2: raw2.append(st)
         all2.append(st)
+        carry(st, sh); last = (st, src2, g1, sh)
         print("EDIT shot %6.2f-%6.2f %-6s x%.2f  camera 2" % (k0, k1, sh["size"], s_))
         note_part("cam2", st, C2["file"], src2, g0, f1 - f0, sh, s_, cx, cy, W2, H2)
         strips.append(st); cursor += f1 - f0
@@ -438,9 +459,11 @@ for k0, k1, sh, pi in parts:                           # one strip per piece, bu
         st.transform.scale_x = st.transform.scale_y = s_
         st.transform.offset_x = -(cx - TW / 2) * s_
         st.transform.offset_y = (cy - TH / 2) * s_                 # Blender's y points up
+        carry(st, sh)
         print("EDIT shot %6.2f-%6.2f %-6s x%.2f" % (k0, k1, sh["size"], s_))
         note_part("take", st, take, src, max(0, p0), f1 - f0, sh, s_, cx, cy)
     else: note_part("take", st, take, src, max(0, p0), f1 - f0, None)
+    last = (st, src, p1, sh)
     strips.append(st); cursor += f1 - f0
 total_frames = cursor - 1
 if a.vignette:
@@ -551,11 +574,13 @@ def srt_cues(path):
                 cues[i - 1][2][-1] += " " + " ".join(have[:n]); c[2] = list(fx["lines"])
             elif 0 < n <= 3 and want == have[:-n] and i + 1 < len(cues):     # its last words belong to the caption after
                 cues[i + 1][2][0] = " ".join(have[-n:]) + " " + cues[i + 1][2][0]; c[2] = list(fx["lines"])
-            else: print("EDIT caption fix at %.1f not applied: it would change the words" % fx["t"])
+            else: print("EDIT caption fix at %.1f not applied: it would change the words" % fx["t"], flush=True)
         if "t0" in fx and "t1" in fx:
             e0, e1 = edit_time(fx["t0"] - SRT_START), edit_time(fx["t1"] - SRT_START)
             lo = cues[i - 1][0] + 0.5 if i > 0 else 0.0
             if e0 is not None and e1 is not None and e1 - e0 >= 0.6 and e0 >= lo: c[0], c[1] = e0, e1
+            else: print("EDIT caption fix at %.1f not applied: %s" % (fx["t"], "that time is inside a cut" if e0 is None or e1 is None else
+                        "it would be on screen under 0.6 s" if e1 - e0 < 0.6 else "it would start on top of the caption before"), flush=True)
     cues = [c[:3] for c in cues]
     total = TOTAL
     cues = [c for c in cues if c[0] < total - 0.3]
@@ -586,7 +611,7 @@ if a.burn and a.srt:
         c.location = (0.5, 0.162 if vertical else 0.07)            # vertical: below the chin, above the app's buttons
         c.anchor_x, c.anchor_y = "CENTER", "BOTTOM"; c.alignment_x = "CENTER"
     print("EDIT burned in %d caption cues" % len(blocks))
-snd = sed.strips.new_sound("voice", voice, channel=1, frame_start=1)
+snd = sed.strips.new_sound("voice", voice, channel=7, frame_start=1)
 sc.frame_start, sc.frame_end = 1, total_frames
 print("EDIT frames %d (%.2f s) at %d fps, %d piece(s)" % (sc.frame_end, sc.frame_end / fps, fps, len(strips)))
 

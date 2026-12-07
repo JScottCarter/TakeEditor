@@ -43,6 +43,7 @@ mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
 # ---- the shots, in the video's own time
 plan = json.load(open(a.plan, encoding="utf-8")) if a.plan and os.path.exists(a.plan) else None
 shots = []                         # (t0, t1, cam, size) in edit seconds
+soft = []                          # per shot: it carries on from the shot before through a cut (no change of picture)
 picks = []                         # per shot: the pickup it shows (index), or None
 joins = []                         # (pickup index, edit second it starts, edit second it ends)
 if plan:
@@ -66,9 +67,9 @@ if plan:
         if "pick" in s:
             sg = next((g for g in (segs or []) if g[0] == "pick" and g[3] == s["pick"]), None)
             if not sg: continue
-            shots.append((sg[5], sg[5] + sg[2] - sg[1], 1, s["size"])); picks.append(s["pick"]); joins.append((s["pick"], sg[5], sg[5] + sg[2] - sg[1]))
+            shots.append((sg[5], sg[5] + sg[2] - sg[1], 1, s["size"])); picks.append(s["pick"]); soft.append(False); joins.append((s["pick"], sg[5], sg[5] + sg[2] - sg[1]))
         else:
-            shots.append((et(s["t0"]), et(s["t1"]), s.get("cam", 1), s["size"])); picks.append(None)
+            shots.append((et(s["t0"]), et(s["t1"]), s.get("cam", 1), s["size"])); picks.append(None); soft.append(bool(s.get("join")))
 
 # ---- frames and sound out of the video (Blender reads it)
 grab = os.path.join(work, "_grab.py")
@@ -178,12 +179,15 @@ say("INFO", "%s  %dx%d, %s long, %d shots" % (os.path.basename(video), VW, VH, m
 vertical = VH > VW
 if shots:
     lens = [t1 - t0 for t0, t1, _, _ in shots]
+    grp = []                                                             # shots carried through a cut count as one for length
+    for i in range(len(shots)): grp.append(grp[-1] if i and soft[i] else i)
+    run = [sum(l for l, g in zip(lens, grp) if g == grp[i]) for i in range(len(shots))]
     say("INFO", "shots: average %.1f s, shortest %.1f s, longest %.1f s" % (np.mean(lens), min(lens), max(lens)))
-    short = [(i, s) for i, s in enumerate(shots) if s[1] - s[0] < 3.0 and i < len(shots) - 1 and picks[i] is None]   # a pickup is as long as its words
+    short = [(i, s) for i, s in enumerate(shots) if run[i] < 3.0 and i < len(shots) - 1 and picks[i] is None]   # a pickup is as long as its words
     for i, s in short: bad.add(i)
     Q["short"] = [[s[0], s[1]] for _, s in short]
     say("FAIL" if short else "PASS", "no shot under 3 s" if not short else "shots under 3 s at " + ", ".join(mmss(s[0]) for _, s in short))
-    brisk = [s for i, s in enumerate(shots) if 3.0 <= s[1] - s[0] < 4.0 and s[2] == 1 and i < len(shots) - 1 and picks[i] is None]
+    brisk = [s for i, s in enumerate(shots) if 3.0 <= run[i] < 4.0 and not soft[i] and s[2] == 1 and i < len(shots) - 1 and picks[i] is None]
     if brisk: say("WARN", "main-camera shots under 4 s (choppy) at " + ", ".join(mmss(s[0]) for s in brisk))
     longs = [s for s in shots if s[1] - s[0] > 30]
     if longs: say("WARN", "shots over 30 s at " + ", ".join(mmss(s[0]) for s in longs))

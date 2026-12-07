@@ -35,6 +35,7 @@ ap.add_argument("--pickup", action="append", default=[], help="t0-t1=<file.mp4>[
 ap.add_argument("--no-pause-cut", default="", help="passed to plan_edit.py (the fix loop)")
 ap.add_argument("--late-add", default="", help="passed to plan_edit.py (the fix loop)")
 ap.add_argument("--pick-gain", default="", help="passed to edit_take.py (the fix loop)")
+ap.add_argument("--join", default="", help="passed to plan_edit.py (the fix loop): take seconds of cuts the shot is carried through")
 ap.add_argument("--shot-fix", default="", help="passed to plan_edit.py (the review loop): 123.4=wide,200.1=cam1")
 ap.add_argument("--fixes", help="passed to edit_take.py (the review loop): a JSON file of caption and level fixes")
 ap.add_argument("--voice", help="a finished voice track to use as it is (fixed in another program from handoff\<name>_voice_raw.wav); same length as the edit")
@@ -85,7 +86,7 @@ def run(cmd, show=("PLAN", "  ", "EDIT shot", "EDIT wrote", "EDIT frames", "EDIT
     for line in p.stdout:
         tail = (tail + [line.rstrip()])[-25:]
         if not any(k in line for k in ("append frame", "Append frame", "Fra:", "Saved:", " Time:", "| Rendering", "| Finished")): log(line.rstrip())
-        if line.startswith(show):
+        if line.startswith(show) or " not applied" in line:
             print(line.rstrip(), flush=True)
     code = p.wait()
     if code not in ok_codes:
@@ -142,6 +143,7 @@ for take in a.takes:
     if a.no_pause_cut: cmd += ["--no-pause-cut=" + a.no_pause_cut]
     if a.late_add: cmd += ["--late-add=" + a.late_add]
     if a.shot_fix: cmd += ["--shot-fix=" + a.shot_fix]
+    if a.join: cmd += ["--join=" + a.join]
     if len(a.takes) == 1:
         for p_ in a.pickup: cmd += ["--pickup", p_]
     run(cmd)

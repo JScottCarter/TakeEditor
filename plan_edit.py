@@ -43,6 +43,8 @@ ap.add_argument("--pickup", action="append", default=[], help="t0-t1=<file.mp4>[
 ap.add_argument("--no-pause-cut", default="", help="take seconds, comma separated: a pause there is left as recorded (the fix loop: its cut made a shot too short)")
 ap.add_argument("--late-add", default="", help="1=0.03,2=-0.05: seconds added to a camera's measured picture lateness (the fix loop: what the check still measured in the finished video)")
 ap.add_argument("--shot-fix", default="", help="123.4=wide,200.1=cam1: the shot holding that take second gets that size (wide, medium, close) or goes to the main camera (the review loop)")
+ap.add_argument("--join", default="", help="take seconds, comma separated: the cut there does not start a new shot. The same framing carries through it and "
+                "the picture dissolves over a few frames (a pause trimmed where a change of shot would make a shot too short)")
 ap.add_argument("--redo", action="store_true")
 a = ap.parse_args()
 NOPC = [float(v) for v in a.no_pause_cut.split(",") if v.strip()]
@@ -506,6 +508,11 @@ for t0, t1, why, cam in pieces:
 for n_, pk in enumerate(pickups):          # the pickup is its own shot, in the place of the stretch it replaces
     shots.append({"t0": pk["t0"], "t1": pk["t1"], "why": "pickup", "cam": 1, "pick": n_})
 shots.sort(key=lambda s: s["t0"])
+JOIN = [float(v) for v in a.join.split(",") if v.strip()]
+for p_, s in zip(shots, shots[1:]):        # a cut the shot is carried through: same camera, same size, same framing
+    c = next((c for c in cuts if abs(c[1] - s["t0"]) < 0.03 and abs(c[0] - p_["t1"]) < 0.03), None)
+    if c and s["cam"] == p_["cam"] and "pick" not in s and "pick" not in p_ and any(c[0] - 0.3 <= t <= c[1] + 0.3 for t in JOIN):
+        s["join"] = True; s["why"] += ", same shot through the cut"
 
 # sizes. The source decides how far in it can go: a picture that already has to be enlarged to fill the frame
 # (4:3 inside 16:9) gets wide and medium only; a sharp full-frame source may go close as well.
@@ -520,6 +527,7 @@ k = {1: 0, 2: 0}
 prev_cam = None
 for s in shots:
     c = s["cam"]
+    if s.get("join") and c == prev_cam and last_size[c]: s["size"] = last_size[c]; continue
     if c != prev_cam and c == 2: k[2] = 0                     # each visit to the second camera opens wide
     size = sizes[k[c] % len(sizes)]
     if c == prev_cam and size == last_size[c]:
@@ -552,6 +560,8 @@ for s in shots:
         cx = np.median([(f["x"] + f["w"] / 2) * k_small for f in inside]); cy = np.median([(f["y"] + f["h"] / 2) * k_small for f in inside])
         h = np.median([f["h"] * k_small for f in inside])
         s["face"] = [round(float(cx)), round(float(cy)), round(float(h))]
+for p_, s in zip(shots, shots[1:]):
+    if s.get("join"): s["size"], s["face"] = p_["size"], p_["face"]
 
 # ---- 6. lip sync. A webcam's picture can sit half a second behind the sound and nothing in the file says so (the
 # SlimFit's did on Dec 4; the laptop camera's did not). Measured from the lips on words that start with P, B or M.

@@ -220,7 +220,8 @@ FIRST-PASS EDIT (menu > Takes > Make the video from a take, or Edit Take.bat)
 EDIT, CHECK AND FIX BY ITSELF (Edit Take (auto fix).bat, or agent_edit.py)
   python agent_edit.py <take.mp4> [--rounds 3] [--from <an edit folder already built>] [-- <make_edit options>]
   Builds the wide video, runs the check, and tries the fixes a computer can make on its own (second camera
-  brightness, lip sync, dead air cut inside silence only, a too-short shot, a pickup's level). Each try is built in
+  brightness, lip sync, dead air cut inside silence only (where that would leave a too-short shot, the shot is
+  carried through the cut with a 5 frame dissolve and no change of size), a too-short shot, a pickup's level). Each try is built in
   its own folder (<edit>_r1, _r2 ...) and kept only if the check got better; a worse one is renamed _dropped. It
   never removes a word. The kept round gets the tall video, a WATCH copy and a REVIEW text: what was fixed, what
   was tried and dropped, what is left for a person. No AI is used and nothing leaves the PC.

@@ -12,7 +12,9 @@ file: what was fixed, what was tried and dropped, what is left for a person.
 Fixes it makes (never a spoken word: cuts go inside silence only):
   the two cameras' faces differ in brightness   -> the second camera lifted or lowered to the main one
   lip sync still over 70 ms in the finished video -> that camera's picture moved by what was measured
-  dead air (a pause over 1.8 s)                 -> the silence trimmed to 0.65 s
+  dead air (a pause over 1.8 s)                 -> the silence trimmed to 0.65 s. Where the cut would leave a shot under
+                                                   3 s, the shot is carried through the cut instead: same camera and
+                                                   framing, a 5 frame dissolve, no change of size (plan_edit --join)
   a shot under 3 s                              -> the pause cut beside it given back
   a pickup over 2 dB louder or softer than the take -> its level moved by that step
 A change to the cuts is tried on paper first (the plan only, seconds): one that would make a new shot under 3 s is
@@ -52,7 +54,7 @@ def pull(args, name, default=None):
 
 
 state = {"cut": [c for c in (pull(extra, "--cut") or "").split(",") if c.strip()],
-         "lift": float(pull(extra, "--cam2-lift", "1.0")), "nopc": [], "late": {}, "pick": {}, "shot": [], "gain": [], "caps": []}
+         "lift": float(pull(extra, "--cam2-lift", "1.0")), "nopc": [], "late": {}, "pick": {}, "shot": [], "gain": [], "caps": [], "join": []}
 for n_ in ("--out", "--shapes", "--no-watch", "--plan-only"):
     if n_ in extra: sys.exit("AGENT %s is set by the loop itself; leave it out" % n_)
 LOG = []                                 # everything decided, in order
@@ -65,6 +67,7 @@ def say(text):
 def make_args(st, folder=None):
     args = list(extra)
     if st["shot"]: args += ["--shot-fix=" + ",".join(st["shot"])]
+    if st.get("join"): args += ["--join=" + ",".join("%.2f" % t for t in st["join"])]
     if (st["gain"] or st["caps"]) and folder:
         fx = os.path.join(folder, "review_fixes.json"); os.makedirs(folder, exist_ok=True)
         json.dump({"gain": st["gain"], "captions": st["caps"]}, open(fx, "w", encoding="utf-8"), indent=1); args += ["--fixes", fx]
@@ -76,6 +79,10 @@ def make_args(st, folder=None):
     return args
 
 
+key_of = {}
+REFUSED = []                                           # fixes the build itself turned down, as it printed them
+
+
 def run_make(folder, st, shape_list, plan_only=False):
     cmd = [sys.executable, os.path.join(HERE, "make_edit.py"), take, "--out", folder, "--shapes", ",".join(shape_list), "--no-watch"] + make_args(st, folder)
     if plan_only: cmd += ["--plan-only"]
@@ -83,6 +90,7 @@ def run_make(folder, st, shape_list, plan_only=False):
     tail = []
     for line in p.stdout:
         tail = (tail + [line.rstrip()])[-30:]
+        if not plan_only and line.startswith("EDIT") and "not applied" in line: REFUSED.append(line.rstrip()[5:])
         if not plan_only and line.startswith(("GRADE", "EDIT wrote", "QA ", "STEP")) and not line.startswith("QA   "): print("  " + line.rstrip()[:200], flush=True)
     if p.wait() != 0: sys.exit("AGENT the build failed:\n" + "\n".join(tail))
 
@@ -122,7 +130,13 @@ def check(folder):
 
 
 score = lambda q: (q["fails"], q["warns"])
-shorts = lambda pl: sum(1 for i, s in enumerate(pl["shots"]) if s["t1"] - s["t0"] < 3.0 and "pick" not in s and i < len(pl["shots"]) - 1)
+def shorts(pl):
+    """shots under 3 s, counting shots carried through a cut as one"""
+    runs = []
+    for s in pl["shots"]:
+        if s.get("join") and runs: runs[-1][0] += s["t1"] - s["t0"]
+        else: runs.append([s["t1"] - s["t0"], "pick" in s])
+    return sum(1 for i, (l, pk) in enumerate(runs) if l < 3.0 and not pk and i < len(runs) - 1)
 
 
 def to_take(e, segs):
@@ -185,6 +199,16 @@ def propose_review(rnd, q, folder):
                 T = to_take(float(ac["t"]) + 0.05, segs)
                 if not T: note = "no cut found there"
                 else: acts.append(("rv uncut %.1f" % T[0], "%s: the pause cut at %s given back" % (who, mm(float(ac["t"]))), "plan", lambda st, t=T[0]: st.update(nopc=st["nopc"] + [t])))
+            elif ty == "move_shot_change":
+                # a change of shot that sits on a cut can be taken away: the shot before carries through the cut (plan --join).
+                # That is what "move it" comes to when the change leaves a short shot. A change inside an uncut stretch cannot be moved yet.
+                T = to_take(float(ac["t"]) + 0.05, segs); pl = json.load(open(f["plan"], encoding="utf-8"))
+                c = next((c for c in pl.get("cuts", []) if T and abs(c[1] - T[0]) < 0.4), None)
+                i = next((i for i, s in enumerate(pl["shots"]) if c and abs(s["t0"] - c[1]) < 0.05), None)
+                if not c or not i: note = "that change of shot is not on a cut, and only a change on a cut can be taken away so far"
+                elif pl["shots"][i].get("cam", 1) != pl["shots"][i - 1].get("cam", 1): note = "that change is a turn to the other camera: it stays"
+                else: acts.append(("rv join %.1f" % c[1], "%s: the change of shot at %s taken away: the shot before carries through the cut (a short dissolve)" % (who, mm(float(ac["t"]))), "plan",
+                                   lambda st, m=round((c[0] + c[1]) / 2, 2): st.update(join=st["join"] + [m])))
             else: note = "the editor has no control for \"%s\" yet" % ty
         except (KeyError, ValueError, TypeError): note = "the finding's numbers could not be read"
         if note: left.append("%s %s (%s): %s. %s" % (mm(fd["t0"]), ty, who, note, fd["what"][:160]))
@@ -283,13 +307,24 @@ while n < a.rounds:
             t2 = clone(trial); fn(t2); run_make(nxt, t2, [first], plan_only=True)
             now_short = shorts(json.load(open(files(nxt)["plan"], encoding="utf-8")))
             ok = now_short < base_short if key.startswith("short") else now_short <= base_short
+            if not ok and key.startswith("dead"):        # the trim makes a short shot: carry the shot through the cut instead of changing it there
+                t3 = clone(trial); fn(t3); c0_, c1_ = [float(v) for v in t3["cut"][-1].split("-")]; t3["join"] = t3["join"] + [round((c0_ + c1_) / 2, 2)]
+                run_make(nxt, t3, [first], plan_only=True)
+                now_short = shorts(json.load(open(files(nxt)["plan"], encoding="utf-8")))
+                if now_short <= base_short:
+                    ok = True; what += ", the shot carried through the cut (a short dissolve, no change of size)"
+                    fn = lambda st, f=fn, m=t3["join"][-1]: (f(st), st.update(join=st["join"] + [m]))
             if not ok and key not in yes_keys:
                 say("round %d, not done: %s (it would leave %d shot(s) under 3 s)" % (n, what, now_short)); dropped.append(what + " (would make a shot under 3 s)"); continue
             base_short = now_short
-        fn(trial); chosen.append(what); say("round %d, trying: %s" % (n, what)); from_review = from_review or key in rev_keys
+        fn(trial); chosen.append(what); key_of[what] = key; say("round %d, trying: %s" % (n, what)); from_review = from_review or key in rev_keys
     if not chosen:
         os.rename(nxt, nxt + "_dropped"); say("round %d: no fix survived the plan check" % n); continue
-    run_make(nxt, trial, [first])
+    del REFUSED[:]; run_make(nxt, trial, [first])
+    for r in REFUSED:                                    # asked for, but the build would not do it: say so, do not count it as fixed
+        say("round %d, the build turned down: %s" % (n, r)); dropped.append("an expert's " + r)
+    off = {r.split(" not applied")[0].split()[-1] for r in REFUSED if r.startswith("caption fix at ")}    # take seconds, as in the action's key
+    chosen = [c for c in chosen if not (" cap" in key_of.get(c, "") and key_of[c].split()[-1] in off)]
     q2 = check(nxt)
     say("round %d check: %d fail, %d warn (before: %d fail, %d warn)" % (n, q2["fails"], q2["warns"], q["fails"], q["warns"]))
     if score(q2) < score(q) or (from_review and score(q2) <= score(q)):      # experts' fixes are not ones the check can count: no worse is enough
