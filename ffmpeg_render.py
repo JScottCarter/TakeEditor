@@ -10,8 +10,9 @@ measured here, so the two engines cannot disagree about the cut.
   --compare  after rendering, measure this video against the Blender one beside it (length, frames, picture
              likeness per frame) and say where they differ
 
-Not done by this engine yet: the 5 frame dissolve where a shot is carried through a cut (it is a plain cut here,
-and the run says how many), and the look itself (it uses the graded files Blender made, or none with --raw).
+Not done by this engine yet: the look itself (it uses the graded files Blender made, or none with --raw). An edit
+built before Dec 8 does not say where its dissolves are (a shot carried through a cut): those are plain cuts here,
+and the run says how many; build the edit again to get them.
 ffmpeg is found in TAKEEDITOR_FFMPEG, in ..\\TakeEditor_tools\\ffmpeg\\*\\bin, or on the path.
 """
 import argparse, glob, json, os, re, shutil, subprocess, sys, time
@@ -114,20 +115,38 @@ def encode(head, which, tail, what, cwd=None):
 # ---- each piece: its frames, its window of the source, at the output size
 print("FFMPEG %d pieces, %d frames (%.1f s) at %d fps, %dx%d, %s" % (len(parts), total, total / fps, fps, OW, OH, "as recorded" if a.raw else "graded files"), flush=True)
 lst = []
+SOFTS, n_soft = S.get("soft") or [], 0
 for k, p in enumerate(parts):
     src = p["src"] if a.raw or not p.get("graded") or not os.path.exists(p["graded"]) else p["graded"]
     cw, ch = OW / p["scale"], OH / p["scale"]
     x, y = p["cx"] - cw / 2, p["cy"] - ch / 2
     seg = os.path.join(work, "p%03d.mkv" % k); lst.append(seg)
-    stamp = json.dumps([src, os.path.getmtime(src), p["in"], p["n"], p["scale"], p["cx"], p["cy"], OW, OH, fps, bool(a.gpu)])
+    # A shot carried through a cut: the picture before runs on for a few frames underneath and this one fades in
+    # over it (edit_take.py carry()). Same sums as Blender's: frame i of the dissolve shows i/n of the new picture.
+    sf = next((s_ for s_ in SOFTS if s_["rec"] == p["rec"]), None) if k else None
+    stamp = json.dumps([src, os.path.getmtime(src), p["in"], p["n"], p["scale"], p["cx"], p["cy"], OW, OH, fps, bool(a.gpu), sf])
     sp = seg + ".txt"
     if os.path.exists(seg) and os.path.exists(sp) and open(sp).read() == stamp: continue
     # -ss before -i: ffmpeg goes to the key frame before and decodes up to the exact frame, so the piece starts on its frame.
     # tpad: a recording can hold a frame fewer than its header says, so a piece that runs to its very end came out
     # one frame short (Dec 7). The last frame is held to fill the count, as Blender does; -frames:v cuts the rest.
-    encode([FF, "-y", "-v", "error", "-ss", "%.6f" % (p["in"] / fps), "-i", src, "-frames:v", str(p["n"]), "-an",
-            "-vf", "crop=%.3f:%.3f:%.3f:%.3f:exact=1,scale=%d:%d:flags=bicubic,fps=%d,tpad=stop_mode=clone:stop_duration=2,format=yuv420p" % (cw, ch, x, y, OW, OH, fps)],
-           "mid", ["-g", str(fps), seg], "piece %d" % (k + 1))
+    vf = "crop=%.3f:%.3f:%.3f:%.3f:exact=1,scale=%d:%d:flags=bicubic,fps=%d,tpad=stop_mode=clone:stop_duration=2" % (cw, ch, x, y, OW, OH, fps)
+    if sf:
+        q = parts[k - 1]
+        qsrc = q["src"] if a.raw or not q.get("graded") or not os.path.exists(q["graded"]) else q["graded"]
+        qw, qh = OW / q["scale"], OH / q["scale"]
+        n = int(sf["n"])
+        encode([FF, "-y", "-v", "error", "-ss", "%.6f" % (p["in"] / fps), "-i", src, "-ss", "%.6f" % (sf["in"] / fps), "-i", qsrc, "-an",
+                "-filter_complex",
+                "[0:v]%s,format=gbrp[new];[1:v]crop=%.3f:%.3f:%.3f:%.3f:exact=1,scale=%d:%d:flags=bicubic,fps=%d,tpad=stop_mode=clone:stop_duration=%d,format=gbrp[old];"
+                "[old][new]blend=all_expr='A*(1-min(N/%d,1))+B*min(N/%d,1)':shortest=1,format=yuv420p[v]"
+                % (vf, qw, qh, q["cx"] - qw / 2, q["cy"] - qh / 2, OW, OH, fps, int(p["n"] / fps) + 3, n, n),
+                "-map", "[v]", "-frames:v", str(p["n"])],
+               "mid", ["-g", str(fps), seg], "piece %d" % (k + 1))
+        n_soft += 1
+    else:
+        encode([FF, "-y", "-v", "error", "-ss", "%.6f" % (p["in"] / fps), "-i", src, "-frames:v", str(p["n"]), "-an", "-vf", vf + ",format=yuv420p"],
+               "mid", ["-g", str(fps), seg], "piece %d" % (k + 1))
     open(sp, "w").write(stamp)
     if (k + 1) % 10 == 0: print("FFMPEG   %d of %d pieces" % (k + 1, len(parts)), flush=True)
 listfile = os.path.join(work, "list.txt")
@@ -147,7 +166,11 @@ if OH > OW:                       # the tall video carries its captions in the p
     base = name[:-len(a.shape) - 1]
     srt = next((f for f in [os.path.join(edit, name + ".srt")] + sorted(glob.glob(os.path.join(edit, base + "_*x*.srt"))) if os.path.exists(f)), None)
     cues = []
-    if srt:
+    drawn = os.path.join(edit, "_build", name + "_cues.json")      # the captions exactly as Blender drew them into this tall video
+    if os.path.exists(drawn):
+        cues = [(c[0], c[1], " ".join(x.strip() for x in c[2])) for c in json.load(open(drawn, encoding="utf-8"))]
+        srt = drawn
+    elif srt:
         secs = lambda v: sum(float(x) * m for x, m in zip(v.strip().replace(",", ".").split(":"), (3600, 60, 1)))
         for b in re.split(r"\n\s*\n", open(srt, encoding="utf-8-sig").read().strip()):
             ln = b.strip().splitlines()
@@ -216,7 +239,8 @@ if FP:      # said, not assumed: the video holds every frame of the cut
 soft = sum(1 for ln in open(os.path.join(edit, "_build", name[:-len(a.shape) - 1] + "_log.txt"), encoding="utf-8", errors="replace") if "EDIT soft cut" in ln) \
     if os.path.exists(os.path.join(edit, "_build", name[:-len(a.shape) - 1] + "_log.txt")) else 0
 print("FFMPEG wrote %s (%d MB) in %.0f s%s" % (out, os.path.getsize(out) // 1048576, time.time() - t_start,
-      ". Note: Blender dissolves where a shot is carried through a cut; here those are plain cuts" if soft else ""), flush=True)
+      ". Note: Blender dissolves where a shot is carried through a cut; this edit was built before the editor wrote down where, so those are plain cuts here (build it again to get them)"
+      if soft and "soft" not in S else ""), flush=True)
 
 # ---- against Blender's render of the same edit
 if a.compare:

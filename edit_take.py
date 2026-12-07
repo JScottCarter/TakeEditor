@@ -415,6 +415,7 @@ def note_part(kind, st_, raw_file, shown, in_f, n_f, sh_, s_=1.0, cx=None, cy=No
 
 
 SOFT = 5                                               # frames of dissolve where a shot is carried through a cut
+SOFTS = []                                             # each one as placed, for ffmpeg_render.py: the frame it starts on and where the old picture goes on from
 last = None                                            # the strip before: (strip, its file, the source frame after its last one, the shot)
 def carry(st, sh_):
     """This piece carries on the shot before through a cut (plan "join"): the old picture runs a few frames into the
@@ -431,6 +432,7 @@ def carry(st, sh_):
     st.blend_type = "ALPHA_OVER"
     st.blend_alpha = 0.0; st.keyframe_insert("blend_alpha", frame=cursor)
     st.blend_alpha = 1.0; st.keyframe_insert("blend_alpha", frame=cursor + SOFT)
+    SOFTS.append({"rec": int(cursor - 1), "in": int(pend), "n": SOFT})
     print("EDIT soft cut at %.2f: the shot carries through (%d frame dissolve)" % (k0, SOFT))
 
 
@@ -545,7 +547,7 @@ SEG_E, _e = [], 0.0                                   # each piece with the edit
 for kind, s0, s1, i_, gap in segs:
     SEG_E.append((kind, s0, s1, i_, gap, _e)); _e += s1 - s0
 TOTAL = _e
-json.dump({"fps": fps, "frame": [OW, OH], "parts": PARTS, "voice": voice, "voice_raw": voice_raw, "start": a.start, "total": TOTAL, "segs": [[k_, s0, s1, i_, list(g_) if g_ else None, e0] for k_, s0, s1, i_, g_, e0 in SEG_E], "notes": PICK_NOTE},
+json.dump({"fps": fps, "frame": [OW, OH], "parts": PARTS, "voice": voice, "voice_raw": voice_raw, "start": a.start, "total": TOTAL, "soft": SOFTS, "segs": [[k_, s0, s1, i_, list(g_) if g_ else None, e0] for k_, s0, s1, i_, g_, e0 in SEG_E], "notes": PICK_NOTE},
           open(os.path.join(build, name + "_segs.json"), "w"))
 
 
@@ -651,6 +653,8 @@ if a.burn and a.srt:
     capfont = bpy.data.fonts.load(fpath, check_existing=True) if os.path.exists(fpath) else None
     if capfont: capfont.pack()
     blocks = srt_cues(a.srt)
+    # the captions as drawn, for ffmpeg_render.py: a tall-only build has no caption file of its own to read them from
+    json.dump([[t0, t1, list(lines)] for t0, t1, lines in blocks], open(os.path.join(build, name + "_cues.json"), "w", encoding="utf-8"))
     H, W = sc.render.resolution_y, sc.render.resolution_x
     vertical = H > W
     for k, (t0, t1, lines) in enumerate(blocks):

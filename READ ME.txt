@@ -252,10 +252,11 @@ RENDER THE EDIT WITH FFMPEG INSTEAD OF BLENDER (ffmpeg_render.py)
   Blender's video. Measured Dec 6 on an 11 minute edit: the same 19,774 frames, same loudness, no frame that
   differs to the eye; about 2.5 minutes on the card, about 11 on the processor (while another render was running).
   The tall video's captions are drawn to match Blender's (same lines and size, within 6 pixels on the test take).
-  They come from the take's caption file; if there is none it says so. If the graphics card refuses partway, it
+  They are the captions Blender drew (kept in _build), so a tall-only build has them too. If the graphics card refuses partway, it
   says so and carries on with the processor. Other options: --take <name>, --out <file>, --crf 18 (quality).
-  Not in it yet: the look itself (it uses the graded files Blender made, or none with --raw) and the 5 frame
-  dissolve of a carried shot (a plain cut here). Planning and checking still need Blender.
+  The 5 frame dissolve of a shot carried through a cut is made the same way as Blender's (an edit built before
+  Dec 8 has plain cuts there: build it again). Not in it yet: the look itself (it uses the graded files Blender
+  made, or none with --raw). Planning and checking still need Blender.
   ffmpeg: no signed Windows build exists; Gyan's 9.1 essentials build ran under Smart App Control on this PC.
   Put ffmpeg.exe in ..\TakeEditor_tools\ffmpeg\<any folder>\bin, or set TAKEEDITOR_FFMPEG, or have it on the path.
   A TAKEEDITOR_FFMPEG that points at nothing stops the run and names the path.
