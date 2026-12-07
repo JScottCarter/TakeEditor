@@ -244,6 +244,8 @@ REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.
                  The API providers read the key from ANTHROPIC_API_KEY / OPENAI_API_KEY, or from a one-line text
                  file you make yourself (--key-file). The editor never asks for, prints, logs or copies a key.
                  Tested against a stand-in server only: not yet run against the real services or a local model.
+  A picture expert that cannot judge something from the small sheet marks it cannot_tell; the editor then sends
+  the full-size frame at that second (six at most per expert) and asks once more. --no-full-frames turns that off.
   It prints what will be sent and a token estimate first, and stops over --token-budget. The result is REVIEW.md:
   what the editor can fix itself, what needs your yes (anything that changes words), what no software can fix.
   house_rules.md (in the editor's folder, beside the takes folder, or in the edit folder) lists what you have

@@ -38,6 +38,7 @@ ap.add_argument("--experts"); ap.add_argument("--tier", default="text", choices=
 ap.add_argument("--api-url"); ap.add_argument("--key-file")
 ap.add_argument("--token-budget", type=int, default=120000); ap.add_argument("--yes", action="store_true"); ap.add_argument("--merge-only", action="store_true")
 ap.add_argument("--shape", default="16x9"); ap.add_argument("--take")
+ap.add_argument("--no-full-frames", action="store_true", help="do not send a full-size frame when a picture expert says the small sheet is not enough (cannot_tell)")
 ap.add_argument("--second-look", help="passed to review_packet.py: a second look that holds only what changed since the last review")
 ap.add_argument("--from-settings", action="store_true", help="the .bat's way in: provider, model and the rest from editor_settings.json (Claude Code when it names none), "
                 "a new round folder, and the yes/no window at the end when a fix would change the words")
@@ -85,12 +86,46 @@ def num(v):
     return (int(m.group(1) or 0) * 60 + float(m.group(2))) if m else None
 
 
+FOLLOW = {}                                                         # expert -> (text, [full-size frames]): the second question, when it could not tell
+TAIL = "\n\nYour whole reply must be the JSON object and nothing else."
+
+
+def full_frames(e, ct):
+    """the finished video's own frame at each finding's second, full size, through Blender (no other program is needed)"""
+    blender = next((c for c in (os.environ.get("TELEPROMPTER_BLENDER", ""), os.path.join(HERE, "..", "Blender", "blender-5.2.3", "blender.exe")) if c and os.path.exists(c)), None)
+    video = os.path.join(edit, json.load(open(os.path.join(rnd, "facts.json"), encoding="utf-8"))["video"])
+    if not blender or not os.path.exists(video): return []
+    out = os.path.join(rnd, "evidence_full"); os.makedirs(out, exist_ok=True)
+    names = ["%s_%07.2f.jpg" % (e, num(f["t0"])) for f in ct]
+    grab = os.path.join(out, "_grab.py")
+    open(grab, "w", encoding="utf-8").write("""import bpy, sys, json, os
+a = sys.argv[sys.argv.index("--") + 1:]; video, out = a[0], a[1]; jobs = json.loads(a[2])
+sc = bpy.context.scene; sed = sc.sequence_editor_create()
+st = sed.strips.new_movie("v", video, channel=1, frame_start=1)
+el = st.elements[0]; w, h = el.orig_width, el.orig_height
+fps = getattr(st, "fps", 0) or 30.0
+sc.render.fps, sc.render.fps_base = int(round(fps)), 1
+k = min(1.0, 1568.0 / max(w, h))
+sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage = int(w * k) // 2 * 2, int(h * k) // 2 * 2, 100
+st.transform.scale_x = st.transform.scale_y = k
+n = st.frame_final_duration
+sc.view_settings.view_transform = "Standard"
+sc.render.image_settings.media_type = "IMAGE"; sc.render.image_settings.file_format = "JPEG"; sc.render.image_settings.quality = 90
+for t, name in jobs:
+    sc.frame_set(max(1, min(n, int(round(t * fps)) + 1))); sc.render.filepath = os.path.join(out, name); bpy.ops.render.render(write_still=True)
+""")
+    subprocess.run([blender, "-b", "--factory-startup", "-P", grab, "--", video, out, json.dumps([[num(f["t0"]), n_] for f, n_ in zip(ct, names)])],
+                   capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return [os.path.join(out, n_) for n_ in names if os.path.exists(os.path.join(out, n_))]
+
+
 def run_claude(e):
     exe = shutil.which("claude")
     brief = open(os.path.join(rnd, "briefs", e + ".md"), encoding="utf-8").read()
     prompt = (brief + "\n\nThe files named above are in the current folder. Read them with the Read tool (facts.json first"
               + (", then every picture in evidence\\" if TIERS[e] == "pictures" and pages else "") + "). You cannot write files: "
               "your whole reply must be the JSON object and nothing else.")
+    if e in FOLLOW: prompt = FOLLOW[e][0] + "\n\nThe frames are in this folder; read each with the Read tool first: " + ", ".join(os.path.relpath(p_, rnd) for p_ in FOLLOW[e][1]) + "." + TAIL
     cmd = [exe, "-p", "--output-format", "json", "--model", a.model, "--tools", "Read,Glob", "--allowedTools", "Read,Glob",
            "--permission-prompts", "none", "--strict-mcp-config", "--setting-sources", "user", "--no-session-persistence"]
     out = {"expert": e, "ok": False}
@@ -123,6 +158,7 @@ def run_cmd(e):
     text += "\n\nYour whole reply must be the JSON object and nothing else."
     pf =os.path.join(rnd, "prompt_%s.txt" % e); out = {"expert": e, "ok": False}
     pics = " ".join('"%s"' % os.path.join(rnd, "evidence", f) for f in pages) if TIERS[e] == "pictures" else ""
+    if e in FOLLOW: text = FOLLOW[e][0] + TAIL; pics = " ".join('"%s"' % p_ for p_ in FOLLOW[e][1])
     for attempt in (1, 2):
         open(pf, "w", encoding="utf-8").write(text)
         line = a.command.replace("{prompt_file}", '"%s"' % pf).replace("{pictures}", pics).replace("{folder}", '"%s"' % rnd)
@@ -176,6 +212,7 @@ def run_api(e):
             if os.path.exists(fp): text += "\n\n## findings_%s.json\n" % o + open(fp, encoding="utf-8-sig").read()
     text += "\n\nYour whole reply must be the JSON object and nothing else."
     pics = [base64.standard_b64encode(open(os.path.join(rnd, "evidence", f), "rb").read()).decode("ascii") for f in pages] if TIERS[e] == "pictures" else []
+    if e in FOLLOW: text = FOLLOW[e][0] + TAIL; pics = [base64.standard_b64encode(open(p_, "rb").read()).decode("ascii") for p_ in FOLLOW[e][1]]
     key = api_key(); out = {"expert": e, "ok": False}
     for attempt in (1, 2):                                          # a reply that is not valid JSON gets one more try
         t = time.time()
@@ -240,6 +277,27 @@ if not a.merge_only:
         run = run_api if API else run_cmd if a.provider == "command" else run_claude
         with ThreadPoolExecutor(max_workers=3) as ex: log = list(ex.map(run, first))
         if "qa" in todo: log.append(run("qa"))
+        for e in ([] if a.no_full_frames or not pages else [x for x in todo if TIERS[x] == "pictures"]):   # tier 3: a full-size frame, only where asked for
+            fp = os.path.join(rnd, "findings_%s.json" % e)
+            try: d0 = parse(open(fp, encoding="utf-8-sig").read())
+            except (OSError, ValueError): continue
+            ct = [f for f in (d0 or {}).get("findings", []) if f.get("cannot_tell") is True and num(f.get("t0")) is not None][:6]
+            if not ct: continue
+            shots_ = full_frames(e, ct)
+            if not shots_: print("REVIEW %-15s asked for %d full-size frame(s); they could not be made" % (e, len(ct))); continue
+            FOLLOW[e] = ("You reviewed this video as the %s and marked the findings below cannot_tell: the small sheet was not enough. Here is the full-size frame of the finished "
+                         "video at each one's t0 (the file name ends in that second). Look at each, then reply in the same JSON shape with ONLY these findings, revised: leave out one the "
+                         "frame shows is fine, keep or sharpen one that is real. Do not set cannot_tell again.\n\n## Your findings\n%s\n\n## The shape and the editor's actions\n%s"
+                         % (e, json.dumps(ct, indent=1), open(os.path.join(rnd, "findings_schema.json"), encoding="utf-8").read()), shots_)
+            keep = [f for f in d0["findings"] if f not in ct]
+            r = run(e); r["expert"] = e + " (full frames)"; log.append(r)
+            d1 = None
+            if r["ok"]:
+                try: d1 = parse(open(fp, encoding="utf-8-sig").read())
+                except ValueError: pass
+            for f in (d1 or {}).get("findings", []): f.pop("cannot_tell", None)
+            json.dump(dict(d0, findings=keep + (d1["findings"] if d1 else ct)), open(fp, "w", encoding="utf-8"), indent=1)   # no answer: the doubts stay as they were
+            print("REVIEW %-15s %d full-size frame(s) sent for what it could not tell from the sheet" % (e, len(shots_)))
         for r in log:
             print("REVIEW %-15s %s  %ss, %s tokens in, %s out%s" % (r["expert"], "ok" if r["ok"] else "FAILED: " + r.get("error", ""), r.get("seconds"),
                   r.get("tokens_in", "?"), r.get("tokens_out", "?"), ", $%.2f" % r["cost_usd"] if r.get("cost_usd") else ""))

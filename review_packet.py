@@ -41,6 +41,7 @@ ACTIONS = {   # the only things the editor can do with a finding; "words" marks 
 SCHEMA = {"verdict": "ship | first_pass | no", "summary": "two sentences at most",
           "findings": [{"severity": "fail | warn | note", "t0": 127.4, "t1": 130.4, "times": "REMOVE THIS LINE. Every time, here and in an action, is a bare number of seconds in the video (127.4), not text and not 2:07; t1 equals t0 for a single moment",
                         "what": "what is wrong, in one or two plain sentences", "evidence": "the fact or page you saw it in",
+                        "cannot_tell": "picture experts only, and only when true: the small sheet is not enough to judge this and the full-size frame at t0 would settle it. The editor then sends that frame and asks you once more",
                         "source_limit": "true when no software fix exists (camera, room, performance)",
                         "action": {"type": "one of: " + ", ".join(ACTIONS), "...": "that action's fields"}}]}
 mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
