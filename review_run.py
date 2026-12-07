@@ -25,7 +25,7 @@ Then it merges: findings.json (every valid finding, sorted by time, duplicates j
 ones set aside) and REVIEW.md, in three lists: the editor can fix these itself, these need your yes (they change
 words), these no software can fix.
 """
-import argparse, base64, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
+import argparse, base64, glob, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,6 +42,7 @@ ap.add_argument("--no-full-frames", action="store_true", help="do not send a ful
 ap.add_argument("--second-look", help="passed to review_packet.py: a second look that holds only what changed since the last review")
 ap.add_argument("--from-settings", action="store_true", help="the .bat's way in: provider, model and the rest from editor_settings.json (Claude Code when it names none), "
                 "a new round folder, and the yes/no window at the end when a fix would change the words")
+ap.add_argument("--decide", action="store_true", help="after the merge, open the tick-box window when a fix would change the words (Review Edit.bat)")
 ap.add_argument("--gui", action="store_true", help="review_window.ps1's way in: as --from-settings, but the window does the explaining, the asking and the opening of the notes")
 a = ap.parse_args()
 edit = os.path.abspath(a.edit)
@@ -49,12 +50,48 @@ if a.gui: a.from_settings = True
 if a.from_settings:
     SET = {}
     for sp_ in (os.path.join(HERE, "editor_settings.json"), os.path.join(os.path.dirname(edit), "editor_settings.json")):
-        if os.path.exists(sp_): SET.update(json.load(open(sp_, encoding="utf-8-sig")))
-    a.provider = SET.get("ai") if SET.get("ai") not in (None, "off") else "claude_code"
+        if not os.path.exists(sp_): continue
+        try: SET.update(json.load(open(sp_, encoding="utf-8-sig")))
+        except (ValueError, TypeError) as e_: sys.exit("REVIEW the settings file %s cannot be read (%s). Fix it or move it away. Nothing was sent." % (sp_, e_))
+    AIS_ = ["claude_code", "anthropic_api", "openai_api", "command", "manual"]
+    # A wrong or switched-off "ai" never falls back to a service (until Dec 7 a typo here went to Claude Code).
+    if SET.get("ai") == "off":
+        sys.exit("REVIEW the AI is switched off in editor_settings.json (\"ai\": \"off\"), so nothing is sent and there is no review. "
+                 "To use one, set \"ai\" to one of: %s. To paste it into a chat yourself, use Review Edit.bat." % ", ".join(AIS_[:4]))
+    if SET.get("ai") is not None and SET["ai"] not in AIS_:
+        sys.exit("REVIEW \"ai\" in editor_settings.json is \"%s\", which is not one of: %s. Nothing was sent." % (SET["ai"], ", ".join(AIS_[:4])))
+    a.provider = SET.get("ai") or "claude_code"                     # no setting at all: Claude Code, as the .bat and the READ ME say
     a.model, a.api_url, a.command, a.experts = SET.get("ai_model"), SET.get("ai_url"), SET.get("ai_command"), SET.get("ai_experts")
+    if isinstance(a.experts, list): a.experts = ",".join(str(e_) for e_ in a.experts)
+    if not str(SET.get("token_budget", 120000)).isdigit(): sys.exit("REVIEW \"token_budget\" in editor_settings.json must be a whole number. Nothing was sent.")
     a.tier, a.token_budget = SET.get("ai_tier", "text"), int(SET.get("token_budget", 120000))
-    while os.path.exists(os.path.join(edit, "review", "round_%d" % a.round, "findings.json")): a.round += 1
+
+
+def stale(folder):
+    """True when a round's packet no longer describes the edit: another take, or the video, its check or its plan changed after the packet was made."""
+    fp_ = os.path.join(folder, "facts.json")
+    try: vid_ = json.load(open(fp_, encoding="utf-8"))["video"]
+    except (OSError, ValueError, KeyError): return True
+    if a.take and vid_ != a.take + "_" + a.shape + ".mp4": return True
+    v_ = os.path.join(edit, vid_)
+    if not os.path.exists(v_): return True
+    # the check file is left out: the packet writes it itself, and a fresh check of the same video changes nothing in it
+    return any(os.path.exists(p_) and os.path.getmtime(p_) > os.path.getmtime(fp_) + 2 for p_ in (v_, v_[:-len(a.shape) - 5] + "_edit.json"))
+
+
+# Which round. Named with --round: that one. Otherwise the newest; a new one when the newest is finished, or was made
+# for an earlier version of the edit (until Dec 7 an old packet could be sent after a rebuild).
+ROUND_NAMED = any(x == "--round" or x.startswith("--round=") for x in sys.argv)
+have_ = sorted(int(d_[6:]) for d_ in (os.listdir(os.path.join(edit, "review")) if os.path.isdir(os.path.join(edit, "review")) else []) if d_.startswith("round_") and d_[6:].isdigit())
+if not ROUND_NAMED:
+    a.round = have_[-1] if have_ else 1
+    last_ = os.path.join(edit, "review", "round_%d" % a.round)
+    if have_ and not a.merge_only and (os.path.exists(os.path.join(last_, "findings.json")) or stale(last_)): a.round += 1
 rnd = os.path.join(edit, "review", "round_%d" % a.round)
+if ROUND_NAMED and not a.merge_only and os.path.exists(os.path.join(rnd, "facts.json")) and not os.path.exists(os.path.join(rnd, "findings.json")) and stale(rnd):
+    sys.exit("REVIEW round %d was made for an earlier version of this edit (or another take). Give a new --round, or leave --round out." % a.round)
+if a.merge_only and not glob.glob(os.path.join(rnd, "findings_*.json")):
+    sys.exit("REVIEW there are no saved replies in %s yet, so there is nothing to merge." % rnd)
 if a.from_settings and not a.gui:                                   # the window a button or a .bat opens: say what it is before anything runs
     who = {"claude_code": "Claude Code (your own sign-in)", "anthropic_api": "the Claude API", "openai_api": a.api_url or "the OpenAI API", "command": "the program named in editor_settings.json", "manual": "nobody (you paste it yourself)"}.get(a.provider, a.provider)
     bar = "=" * 78
@@ -87,8 +124,20 @@ def estimate(e):
 
 
 def parse(text):
-    m = re.search(r"\{.*\}", text, re.S)
-    return json.loads(m.group(0)) if m else None
+    """the first whole JSON object in a reply (a code fence before it or a closing remark after it do not matter)"""
+    dec, i = json.JSONDecoder(), text.find("{")
+    while i >= 0:
+        try:
+            d_ = dec.raw_decode(text, i)[0]
+            if isinstance(d_, dict): return d_
+        except ValueError: pass
+        i = text.find("{", i + 1)
+    return None
+
+
+def ask_(prompt):
+    try: return input(prompt)
+    except EOFError: return ""                                       # nobody there to answer: that is a no
 
 
 def num(v):
@@ -270,7 +319,7 @@ if not a.merge_only:
         for e in todo:
             print("  %-15s paste %s%s\n  %-15s save the reply as %s" % (e, os.path.join(rnd, "PASTE_%s.md" % e),
                   " and attach the %d pictures in evidence\\" % len(pages) if TIERS[e] == "pictures" and pages else "", "", os.path.join(rnd, "findings_%s.json" % e)))
-        print("REVIEW then: python review_run.py \"%s\" --round %d --merge-only" % (edit, a.round))
+        print("REVIEW then: drag the edit folder onto Review Edit.bat again (or: python review_run.py \"%s\" --round %d --merge-only)" % (edit, a.round))
         if todo: sys.exit(0)
     elif todo:
         if a.provider == "openai_api" and not a.model: sys.exit("REVIEW --provider openai_api needs --model <the model's name at that service>.")
@@ -288,7 +337,7 @@ if not a.merge_only:
         if a.gui: print("REVIEW ASK", flush=True)                    # the window shows its Send and Cancel buttons on this line
         if a.gui and not a.yes:
             if sys.stdin.readline().strip().lower() != "y": sys.exit("REVIEW nothing sent")
-        elif not a.yes and input("REVIEW send it? Type y and press Enter to send, or n and Enter to stop without sending anything: ").strip().lower() != "y": sys.exit("REVIEW nothing sent")
+        elif not a.yes and ask_("REVIEW send it? Type y and press Enter to send, or n and Enter to stop without sending anything: ").strip().lower() != "y": sys.exit("REVIEW nothing sent")
         first = [e for e in todo if e != "qa"]                      # the gate reads the others' findings, so it goes last
         run = run_api if API else run_cmd if a.provider == "command" else run_claude
         with ThreadPoolExecutor(max_workers=3) as ex: log = list(ex.map(run, first))
@@ -323,23 +372,29 @@ if not a.merge_only:
 
 # ---- merge
 ACTIONS = json.load(open(os.path.join(rnd, "findings_schema.json"), encoding="utf-8"))["actions"]
-all_f, verdicts, invalid, dropped = [], {}, [], []
+all_f, verdicts, invalid, dropped, outside = [], {}, [], [], []
+try: LENGTH = float(json.load(open(os.path.join(rnd, "facts.json"), encoding="utf-8")).get("length_seconds") or 0)
+except (OSError, ValueError): LENGTH = 0
 for e in ORDER:
     p = os.path.join(rnd, "findings_%s.json" % e)
     if not os.path.exists(p): continue
     try: d = parse(open(p, encoding="utf-8-sig").read())
     except ValueError: d = None
-    if not d: invalid.append(e); continue
-    verdicts[e] = d.get("verdict")
-    for f in d.get("findings", []):
-        act = dict(f.get("action") or {"type": "none"}); t0 = num(f.get("t0")); t1 = num(f.get("t1"))
+    if not isinstance(d, dict) or not isinstance(d.get("findings"), list): invalid.append(e); continue
+    verdicts[e] = d.get("verdict") if isinstance(d.get("verdict"), str) else None
+    for f in d["findings"]:
+        if not isinstance(f, dict): dropped.append(e); continue
+        act = dict(f["action"]) if isinstance(f.get("action"), dict) else {"type": "none", "was": f.get("action")} if f.get("action") else {"type": "none"}
+        if not isinstance(act.get("type"), str): act = {"type": "none", "was": act}
+        t0 = num(f.get("t0")); t1 = num(f.get("t1"))
         if t0 is None or f.get("severity") not in ("fail", "warn", "note"): dropped.append(e); continue
+        if t0 < 0 or (LENGTH and t0 > LENGTH + 1): outside.append(e); continue          # a time that is not in this video
         for k in ("t", "t0", "t1", "to", "db"):
             if k in act: act[k] = num(act[k]) if num(act[k]) is not None else act.pop(k) and None
         act = {k: v for k, v in act.items() if v is not None}
         if act.get("type") == "gain_span" and e in ("colorist", "picture-editor"): act = {"type": "none", "was": act}   # gain is sound, not picture
         if act.get("type") not in ACTIONS or any(k not in act for k in ACTIONS[act["type"]] if k != "words"): act = {"type": "none", "was": act}
-        all_f.append({"by": [e], "severity": f["severity"], "t0": t0, "t1": t1 if t1 is not None else t0, "what": f.get("what", ""),
+        all_f.append({"by": [e], "severity": f["severity"], "t0": t0, "t1": t1 if t1 is not None else t0, "what": str(f.get("what", "")),
                       "evidence": f.get("evidence", ""), "source_limit": bool(f.get("source_limit")) and str(f.get("source_limit")).lower() != "false", "action": act})
 all_f.sort(key=lambda f: f["t0"])
 rank = {"fail": 0, "warn": 1, "note": 2}
@@ -353,21 +408,30 @@ for f in all_f:                                  # two experts on the same momen
 for f in merged:
     t = f["action"]["type"]
     f["group"] = "limit" if f["source_limit"] else "person" if t == "none" else "yes" if ACTIONS[t].get("words") else "auto"
-json.dump({"verdicts": verdicts, "findings": merged}, open(os.path.join(rnd, "findings.json"), "w", encoding="utf-8"), indent=1)
-L = ["# Review, round %d" % a.round, "", "Verdicts: " + (", ".join("%s: %s" % kv for kv in verdicts.items()) or "none yet"), ""]
+FAILED = sorted(set(invalid) | set(r_["expert"].split(" ")[0] for r_ in globals().get("log", []) if not r_.get("ok")))
+L = ["# Review, round %d" % a.round, "", "Verdicts: " + (", ".join("%s: %s" % kv for kv in verdicts.items()) or "none"), ""]
+if FAILED: L += ["**No usable answer from: %s.** Their part of the review is missing. Run the review again to ask them once more." % ", ".join(FAILED), ""]
+if not verdicts:
+    # Nobody answered: this is a failed review, not a clean one. No findings.json, so the next run asks again in this round.
+    open(os.path.join(rnd, "REVIEW.md"), "w", encoding="utf-8").write(chr(10).join(L))
+    sys.exit("REVIEW no reviewer gave a usable answer (%s), so there is no review. Nothing in the edit was changed. Details: %s"
+             % (", ".join(FAILED) or "none was asked", os.path.join(rnd, "review_log.json")))
+json.dump({"verdicts": verdicts, "findings": merged, "no_answer": FAILED}, open(os.path.join(rnd, "findings.json"), "w", encoding="utf-8"), indent=1)
 for g, title in (("auto", "The editor can fix these itself"), ("yes", "These need your yes (they change the words)"),
                  ("person", "For a person: no listed fix"), ("limit", "Source limits: camera, room or the read; software cannot fix them")):
     fs = [f for f in merged if f["group"] == g]
     L += ["## %s (%d)" % (title, len(fs))] + ["- %s %s [%s, %s%s] %s" % (mmss(f["t0"]), f["severity"].upper(), "+".join(f["by"]), f["action"]["type"],
           "".join(" %s=%s" % (k, str(v).replace("\n", "/")) for k, v in f["action"].items() if k not in ("type", "was")), f["what"]) for f in fs] + [""]
 if invalid: L += ["Not readable as JSON, ignored: " + ", ".join(invalid), ""]
+if outside: L += ["Findings left out because their time is not inside this video: %d (from %s)" % (len(outside), ", ".join(sorted(set(outside)))), ""]; print("REVIEW left out %d finding(s) whose time is not inside the video" % len(outside))
 if dropped: L += ["Findings left out because they had no usable time or severity: %d (from %s)" % (len(dropped), ", ".join(sorted(set(dropped)))), ""]; print("REVIEW left out %d finding(s) with no usable time or severity" % len(dropped))
 open(os.path.join(rnd, "REVIEW.md"), "w", encoding="utf-8").write("\n".join(L))
 n = lambda g: sum(f["group"] == g for f in merged)
-if a.from_settings and n("yes"):
+if (a.from_settings or a.decide) and n("yes"):
     subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "review_decide.ps1"), rnd])
-print("REVIEW %d finding(s) from %d expert(s): %d the editor can fix, %d need your yes, %d for a person, %d source limits" % (len(merged), len(verdicts), n("auto"), n("yes"), n("person"), n("limit")))
+print("REVIEW %d finding(s) from %d reviewer(s): %d the editor can fix, %d need your yes, %d for a person to look at, %d that software cannot fix%s"
+      % (len(merged), len(verdicts), n("auto"), n("yes"), n("person"), n("limit"), ". NO ANSWER from: " + ", ".join(FAILED) if FAILED else ""))
 print("REVIEW wrote", os.path.join(rnd, "REVIEW.md"))
 if a.from_settings and not a.gui:
-    try: os.startfile(os.path.join(rnd, "REVIEW.md"))              # the notes, in whatever opens .md files here
+    try: subprocess.Popen(["notepad.exe", os.path.join(rnd, "REVIEW.md")])     # Notepad: many PCs have no program set for .md files
     except OSError: pass

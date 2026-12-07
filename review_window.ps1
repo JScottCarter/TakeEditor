@@ -1,8 +1,9 @@
 # The review, in a window: what it will do, how far it is, what would be sent, and a Send and a Don't send button.
 # Nothing is sent to any AI before Send is clicked. The work itself is review_run.py (--gui); this only shows it.
-#   powershell -ExecutionPolicy Bypass -File review_window.ps1 "<edit folder>"
+#   powershell -ExecutionPolicy Bypass -File review_window.ps1 "<edit folder>" [-Take <take name>]
+# -Take says which take when the folder holds the videos of more than one (the Teleprompter passes the one picked).
 # -Test y|n and -Shot <file base> are for checking the window without a person: it clicks for you and saves pictures.
-param([Parameter(Mandatory = $true)][string]$Edit, [string]$Test = "", [string]$Shot = "")
+param([Parameter(Mandatory = $true)][string]$Edit, [string]$Take = "", [string]$Test = "", [string]$Shot = "")
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 try { Add-Type -Namespace TakeEditor -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'; [void][TakeEditor.Dpi]::SetProcessDPIAware() } catch {}
@@ -42,7 +43,8 @@ $grid.Dock = "Fill"; $grid.ColumnCount = 1; $grid.Padding = New-Object Windows.F
 [void]$grid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle("Percent", 100)))
 
 $title = New-Text "Review this edit" 16 $true $ink
-$where = New-Text $Edit 9 $false $dim
+$whereText = $Edit; if ($Take) { $whereText = "Take:  " + $Take + "     in  " + $Edit }
+$where = New-Text $whereText 9 $false $dim
 $intro = New-Text "Your own AI reads the measurements of this edit and lists what to fix. The video and the edit are not changed." 10.5 $false $ink
 $s1 = New-Text "1.  This PC checks the finished video (a few minutes, only if it has not been checked yet). Nothing leaves the PC." 10.5 $false $dim
 $s2 = New-Text "2.  You see exactly what would be sent, and choose Send or Don't send. Nothing is sent before you click Send." 10.5 $false $dim
@@ -89,9 +91,10 @@ function Save-Shot($tag) {
 $proc = $null
 if (-not $py) { Set-Status "The editor's Python was not found (looked for ..\Blender\tts\.venv beside the editor). Nothing was run." $coral; $close.Visible = $true; $S.done = $true }
 else {
+    $takeArg = ""; if ($Take) { $takeArg = ' --take "' + ($Take -replace '"', "") + '"' }
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $env:ComSpec
-    $psi.Arguments = '/s /c ""{0}" -u "{1}" "{2}" --gui > "{3}" 2>&1"' -f $py, (Join-Path $here "review_run.py"), $Edit, $logFile
+    $psi.Arguments = '/s /c ""{0}" -u "{1}" "{2}" --gui{4} > "{3}" 2>&1"' -f $py, (Join-Path $here "review_run.py"), $Edit, $logFile, $takeArg
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardInput = $true; $psi.WorkingDirectory = $here
     $psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"; $psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1"
     $proc = [Diagnostics.Process]::Start($psi)
@@ -105,13 +108,14 @@ function Send-Answer($a) {
     if ($a -eq "y") { $stop.Visible = $true; Set-Step 3; $S.t0 = Get-Date; Set-Status "Sent. Your AI is reading. This usually takes two to five minutes." $ink }
 }
 function Read-Line($ln) {
+    if ($ln -like "REVIEW could not make the packet*" -and $S.last -like "PACKET *") { return }     # the PACKET line before it says why
     $S.last = $ln
-    if ($ln -like "PACKET this edit has no check yet*") { Set-Step 1; $S.t0 = Get-Date; Set-Status "Step 1: checking the finished video on this PC. A few minutes. Nothing is being sent." $ink }
+    if ($ln -like "PACKET *checking the video first*") { Set-Step 1; $S.t0 = Get-Date; Set-Status "Step 1: checking the finished video on this PC. A few minutes. Nothing is being sent." $ink }
     elseif ($ln -like "PACKET wrote*") { Set-Status "Measurements are ready. Working out what would be sent..." $ink }
     elseif ($ln -match "^REVIEW will send to (.+?): (\d+) expert\(s\), (.+?), about (\d+) tokens") {
         $pics = "Text only, no pictures."; if ($Matches[3] -ne "text only") { $pics = "With small still frames of the video (" + $Matches[3] + ")." }
         $S.sentLines += "Who it would go to:  " + $Matches[1]
-        $S.sentLines += ("How much:  {0} reviewers each read it. {1} About {2:N0} tokens of reading in all, which counts against your AI plan or bill." -f $Matches[2], $pics, [int]$Matches[4])
+        $S.sentLines += ("How much:  {0} reviewer(s) each read it. {1} About {2:N0} tokens of reading in all, which counts against your AI plan or bill." -f $Matches[2], $pics, [int]$Matches[4])
     }
     elseif ($ln -like "REVIEW what leaves this PC*" -or $ln -like "REVIEW where it goes*") { $S.sentLines += ($ln.Substring(7).Trim() -replace "^what leaves this PC:", "What leaves this PC: ") }
     elseif ($ln -eq "REVIEW ASK") {
@@ -138,7 +142,7 @@ $send.Add_Click({ Send-Answer "y" })
 $nosend.Add_Click({ Send-Answer "n" })
 $stop.Add_Click({ $S.stopped = $true; Stop-Work })
 $close.Add_Click({ $form.Close() })
-$notes.Add_Click({ $form.TopMost = $false; Start-Process -FilePath $S.notes })
+$notes.Add_Click({ $form.TopMost = $false; Start-Process -FilePath "notepad.exe" -ArgumentList ('"' + $S.notes + '"') })      # .md has no program on many PCs; Notepad always opens it
 $folder.Add_Click({ $form.TopMost = $false; Start-Process -FilePath (Join-Path $Edit "review") })
 $form.Add_FormClosing({ $timer.Stop(); Stop-Work })
 

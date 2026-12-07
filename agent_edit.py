@@ -42,14 +42,37 @@ ap.add_argument("--ai", choices=["off", "claude_code", "anthropic_api", "openai_
 ap.add_argument("--ai-model"); ap.add_argument("--ai-url"); ap.add_argument("--ai-tier", choices=["text", "pictures"]); ap.add_argument("--ai-experts")
 ap.add_argument("--ai-rounds", type=int, help="1: one review. 2: after its fixes, the gate alone looks again at what changed (default 1)")
 ap.add_argument("--token-budget", type=int)
+ap.add_argument("--yes", action="store_true", help="do not ask before sending to the AI (for a run nobody is watching: you have already decided)")
 a = ap.parse_args(argv)
+AIS = ["off", "claude_code", "anthropic_api", "openai_api", "command"]
 SET = {}
 for sp_ in (os.path.join(HERE, "editor_settings.json"), os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(a.take))), "editor_settings.json")):
-    if os.path.exists(sp_): SET.update(json.load(open(sp_, encoding="utf-8-sig")))       # the project's file wins over the editor's
+    if not os.path.exists(sp_): continue
+    try: SET.update(json.load(open(sp_, encoding="utf-8-sig")))                           # the project's file wins over the editor's
+    except (ValueError, TypeError) as e_: sys.exit("AGENT the settings file %s cannot be read (%s). Fix it or move it away. Nothing was done." % (sp_, e_))
+if SET.get("ai", "off") not in AIS:
+    sys.exit("AGENT \"ai\" in editor_settings.json is \"%s\", which is not one of: %s. Nothing was done and nothing was sent." % (SET.get("ai"), ", ".join(AIS)))
+if isinstance(SET.get("ai_experts"), list): SET["ai_experts"] = ",".join(str(e_) for e_ in SET["ai_experts"])
+for k_ in ("rounds", "ai_rounds", "token_budget"):
+    if k_ in SET and not str(SET[k_]).lstrip("-").isdigit(): sys.exit("AGENT \"%s\" in editor_settings.json must be a whole number, not %r. Nothing was done." % (k_, SET[k_]))
 for k_, d_ in (("ai", "off"), ("ai_model", None), ("ai_url", None), ("ai_command", None), ("ai_tier", "text"), ("ai_experts", None), ("ai_rounds", 1), ("token_budget", 120000)):
     if getattr(a, k_) is None: setattr(a, k_, SET.get(k_, d_))
 if "rounds" in SET and "--rounds" not in argv: a.rounds = int(SET["rounds"])
 if a.ai == "off" and a.ai_default and "ai" not in SET and "--ai" not in argv: a.ai = a.ai_default
+# Nothing goes to an AI without a yes. Asked once, here, before any work, so the run can then be left alone.
+# (Until Dec 7 a copied example settings file was enough to send, with no question.)
+if a.ai != "off" and not a.yes:
+    who_ = {"claude_code": "Claude Code, signed in as you", "anthropic_api": "the Claude API (your key)", "openai_api": a.ai_url or "the OpenAI API (your key)",
+            "command": "the program named as ai_command (where it sends it is up to that program)"}[a.ai]
+    print("AGENT this run would use your AI. After the edit is built and checked on this PC, it would send:")
+    print("AGENT   to:        %s" % who_)
+    print("AGENT   what:      the captions and the measurements%s. No video or sound file." % (
+          ", and small still frames of the video (and up to 6 full-size frames for each picture reviewer that cannot judge from the small ones)" if a.ai_tier == "pictures" else ""))
+    print("AGENT   how much:  at most %d tokens of reading a review%s (your AI plan or bill counts these)" % (int(a.token_budget), ", and a second smaller look" if int(a.ai_rounds) > 1 else ""))
+    try: ans_ = input("AGENT send it when the time comes? Type y and Enter for yes, or n and Enter to go on with no AI: ").strip().lower()
+    except EOFError: ans_ = ""
+    if ans_ != "y":
+        a.ai = "off"; print("AGENT no AI will be used in this run: nothing leaves this PC.", flush=True)
 take = os.path.abspath(a.take)
 base = os.path.splitext(os.path.basename(take))[0]
 project = os.path.dirname(os.path.dirname(take))
@@ -448,8 +471,8 @@ for s in shapes:
     kind = "TALL (phone)" if s == "9x16" else "WIDE (YouTube)"
     shutil.copy2(f["mp4"], os.path.join(watch, "%s %s - %s.mp4" % (ver, kind, base)))
     if os.path.exists(f["mp4"][:-4] + ".srt"): shutil.copy2(f["mp4"][:-4] + ".srt", os.path.join(watch, "%s %s - %s.srt" % (ver, kind, base)))
-review = ["REVIEW of %s (%s)" % (base, ver), "", "The check now: %d fail, %d warn. %s" % (score(q)[:2] + ("No AI was used; everything here was measured on this PC." if a.ai == "off" and not a.review else
-           "The check is measured on this PC; the reviewers' findings came from %s." % (a.ai if a.ai != "off" else "the review you ran"),)), "",
+review = ["REVIEW of %s (%s)" % (base, ver), "", "The check now: %d fail, %d warn. %s" % (score(q)[:2] + ("No AI was used; everything here was measured on this PC." if (a.ai == "off" or not ai_done) and not a.review else
+           "The check is measured on this PC; the reviewers' findings came from %s." % (a.ai if ai_done else "the review you ran"),)), "",
           "Fixed by the loop:"] + (["  " + k for k in kept] or ["  nothing"]) + ["", "Tried and dropped:"] + (["  " + d for d in dropped] or ["  nothing"]) + \
          (["", "From the experts, not done by the editor:"] + ["  " + r for r in rev_left] if rev_left else []) + \
          (["", "Waiting for your yes (they change the words). To answer: run review_decide.ps1 on " + waiting_round + ", then agent_edit.py with --from " + waiting_edit + " and --review that folder:"]

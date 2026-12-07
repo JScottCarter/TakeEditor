@@ -28,7 +28,8 @@ sc = bpy.context.scene
 clip = bpy.data.movieclips.load(os.path.abspath(a.video)); fps = int(round(clip.fps)); w, h = clip.size; nfr = clip.frame_duration
 sc.render.fps, sc.render.fps_base = fps, 1
 sed = sc.sequence_editor_create()
-mv = sed.strips.new_movie("v", os.path.abspath(a.video), 1, 1); sed.strips.new_sound("s", os.path.abspath(a.video), 2, 1)
+mv = sed.strips.new_movie("v", os.path.abspath(a.video), 1, 1); _s = sed.strips.new_sound("s", os.path.abspath(a.video), 2, 1)
+if _s.sound.channels != "MONO": _s.volume = 0.5       # MONO mixdown sums left and right: half volume makes it the average, not a clipped +6 dB
 W, H = 240, 136
 sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage = W, H, 100
 sc.frame_start, sc.frame_end = 1, nfr

@@ -56,6 +56,9 @@ def mixdown_to(path, out_path, container, codec, fmt=None, mono=True, bitrate=19
     sc.render.fps, sc.render.fps_base = 100, 1
     st = sc.sequence_editor_create().strips.new_sound("a", path, channel=1, frame_start=1)
     sc.frame_start, sc.frame_end = 1, st.frame_final_end
+    # A stereo file mixed down to MONO is the SUM of left and right in Blender: +6 dB, and a voice over half scale is cut off flat (found Dec 7).
+    # Half volume makes it the average, which is what a mono mix means.
+    if mono and st.sound.channels != "MONO": st.volume = 0.5
     kw = dict(filepath=out_path, container=container, codec=codec, mixrate=FS, channels="MONO" if mono else "STEREO")
     if fmt: kw["format"] = fmt
     if codec == "MP3": kw["bitrate"] = bitrate
@@ -184,6 +187,9 @@ if a.sort:
         if b.startswith("music") and not a.music: a.music = s; a.seg.remove(s)
         elif b.startswith("bed") and not a.bed: a.bed = s; a.seg.remove(s)
     if not a.seg: sys.exit("edit_podcast: no takes given, only music")
+missing_ = [s.partition("@")[0] for s in a.seg + [m for m in (a.music, a.bed) if m] if not os.path.exists(s.partition("@")[0])]
+if missing_: sys.exit("edit_podcast: this file is not there: " + ", ".join(missing_) + ". Nothing was made.")
+if a.sort:
     a.seg = sorted(a.seg, key=lambda s: os.path.basename(s.partition("@")[0]).lower())
 
 segs = []

@@ -347,6 +347,17 @@ if os.path.exists(srt):
         ls = b.strip().splitlines()
         if len(ls) >= 3 and "-->" in ls[1]:
             t0, t1 = [secs(v) for v in ls[1].split("-->")]; cues.append((t0, t1, " ".join(ls[2:])))
+    # words cut from the sound on request must be gone from the captions too (until Dec 7 they stayed, and this passed)
+    asked_ = [c for c, w in zip(plan.get("cuts", []), plan.get("cut_why", [])) if w == "asked"] if plan else []
+    wj_ = os.path.join(folder, "_build", os.path.splitext(os.path.basename(plan["take"]))[0], "words.json") if plan else ""
+    if asked_ and os.path.exists(wj_):
+        ws_ = json.load(open(wj_, encoding="utf-8"))["words"]
+        vo_ = lambda w: (w["t0"], max(min(w["t1"], w["t0"] + 0.7), w["t0"] + 0.05))            # the voiced part of a word
+        gone_ = [w for w in ws_ if any(min(vo_(w)[1], c1) - max(vo_(w)[0], c0) > 0.5 * (vo_(w)[1] - vo_(w)[0]) for c0, c1 in asked_)]
+        extra_ = sum(len(c[2].split()) for c in cues) - (len(ws_) - len(gone_))
+        if gone_:
+            say("FAIL" if extra_ > 0 else "PASS", "the %d word(s) cut from the sound are out of the captions" % len(gone_) if extra_ <= 0 else
+                "the captions show %d word(s) that were cut from the sound (the cut at take %s)" % (extra_, ", ".join("%.1f-%.1f s" % tuple(c) for c in asked_[:6])))
     over = [c for p, c in zip(cues, cues[1:]) if c[0] < p[1] - 0.01]
     brief = [c for c in cues if c[1] - c[0] < 0.5]
     late = [c for c in cues if c[1] > length + 0.5]

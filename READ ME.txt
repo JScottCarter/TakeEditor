@@ -224,17 +224,20 @@ EDIT, CHECK AND FIX BY ITSELF (Edit Take (auto fix).bat, or agent_edit.py)
   carried through the cut with a 5 frame dissolve and no change of size), a too-short shot, a pickup's level). Each try is built in
   its own folder (<edit>_r1, _r2 ...) and kept only if the check got better; a worse one is renamed _dropped. It
   never removes a word. The kept round gets the tall video, a WATCH copy and a REVIEW text: what was fixed, what
-  was tried and dropped, what is left for a person. No AI is used and nothing leaves the PC.
+  was tried and dropped, what is left for a person.
+  Edit Take (auto fix).bat never uses an AI, whatever the settings file says (it runs with --ai off): nothing
+  leaves the PC. agent_edit.py on its own uses an AI only when --ai or the settings file names one, and then it
+  asks first (see EDIT AND REVIEW IN ONE GO).
 
 REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.py)
   python review_run.py <edit folder> [--provider manual|claude_code|anthropic_api|openai_api|command] [--tier text|pictures] [--experts a,b]
-  The PC measures; the AI only judges. review_packet.py writes <edit>\review\round_1: facts.json (the check, every
+  The PC measures; the AI only judges. review_packet.py writes <edit>\review\round_N: facts.json (the check, every
   shot, cut and caption, levels, where speech and script differ), transcript.txt, house_rules.md, small pages of
   the check's picture sheet, and a brief per expert: showrunner, copy-editor, sound-engineer (text only),
   picture-editor, colorist, qa (text and pictures). Each expert answers in a fixed form whose fixes come from a
   list the editor knows.
     manual       sends nothing. Paste PASTE_<expert>.md into any chat app (Claude, ChatGPT, Copilot), save the
-                 reply as findings_<expert>.json, then run again with --merge-only.
+                 reply as findings_<expert>.json, then run again (Review Edit.bat: drag the folder on it again).
     claude_code  runs Claude Code once per expert, each a fresh session that can only read the packet. It uses
                  the sign-in Claude Code already has; the editor never asks for or keeps a key.
     anthropic_api  sends each expert's brief (and the sheet pictures, for picture experts) to Anthropic's API.
@@ -246,13 +249,21 @@ REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.
                  Tested against a stand-in server only: not yet run against the real services or a local model.
   A picture expert that cannot judge something from the small sheet marks it cannot_tell; the editor then sends
   the full-size frame at that second (six at most per expert) and asks once more. --no-full-frames turns that off.
-  It prints what will be sent and a token estimate first, and stops over --token-budget. The result is REVIEW.md:
+  It prints what will be sent and a token estimate first, asks y or n, and stops over --token-budget (--yes skips
+  the question, for a run nobody is watching). The result is REVIEW.md:
   what the editor can fix itself, what needs your yes (anything that changes words), what no software can fix.
   house_rules.md (in the editor's folder, beside the takes folder, or in the edit folder) lists what you have
   already decided, so reviewers do not raise it again.
+  Rounds: each review is its own folder, review\round_1, round_2 ... It picks the folder itself: the newest one
+  while that review is unfinished, a new one when it is finished or when the video or the edit has changed since
+  (an old packet is never sent for a newer video). --round N names one. Nothing is deleted.
+  If the check is missing or older than the video it is run again first. If no reviewer gives a usable answer,
+  it says so and stops: there is no findings.json, and running it again asks only the ones that failed.
+  An edit folder with the videos of more than one take: add --take <take name> (the Teleprompter's button and
+  the .bat files pass it: for a .bat, the name is a second word after the folder).
   Fixes that change words (a cut, a caption's wording, a line to record again) wait for you: review_decide.ps1
   <round folder> (Review Edit.bat opens it) shows each with a tick box and saves decisions.json.
-  To apply: agent_edit.py <take> --from <edit folder> --review <edit folder>\review\round_1 -- <the options the
+  To apply: agent_edit.py <take> --from <edit folder> --review <edit folder>\review\round_N -- <the options the
   edit was built with>. It makes the fixes the editor has a control for (caption breaks and times with the same
   words, a shot's size, level on a span, a pause the check measured, and what you ticked), builds a new folder, and
   keeps it only if the check is no worse. What it could not do is listed in the REVIEW text.
@@ -273,6 +284,9 @@ EDIT AND REVIEW IN ONE GO (Edit Take (with review).bat, or agent_edit.py --ai <p
   they ask for that change no words, and the round is kept only if the check is no worse. --ai-rounds 2: the gate
   then looks once more, at the changed stretches only (20 s each side, no pictures, and it is told what is already
   known). --ask: what would change the words opens the yes/no window, and what you tick is applied.
+  Before anything is built it says who the AI is, what would be sent and the most it could cost, and asks y or n.
+  With n, or no answer, it carries on with no AI. --yes skips the question (a run nobody is watching).
+  A wrong "ai" in the settings file stops it with a message; it never falls back to another AI.
   Review Edit (AI).bat reviews an edit folder that is already built and changes nothing in it.
   It opens a window (review_window.ps1): the three steps, how far it is, exactly what would be sent and to whom,
   and a Send and a Don't send button. Nothing is sent before Send. The Teleprompter's "Review this edit" button
@@ -280,6 +294,8 @@ EDIT AND REVIEW IN ONE GO (Edit Take (with review).bat, or agent_edit.py --ai <p
   Settings, so you need not type them: editor_settings.json in the editor's folder or beside the takes folder (copy
   editor_settings.example.json): ai (off, claude_code, anthropic_api, openai_api, command), ai_model, ai_url,
   ai_command, ai_tier (text or pictures), ai_experts, ai_rounds, rounds, token_budget. No key ever goes in it.
+  "ai": "off" means no AI anywhere: the loop uses none, and Review Edit (AI).bat says so and sends nothing.
+  The example file names claude_code: copying it is not a yes, the question is still asked each run.
 
 HAND THE EDIT TO ANOTHER EDITOR (export_timeline.py)
   python export_timeline.py <edit folder> [--shape 16x9] [--raw]
@@ -299,7 +315,7 @@ RENDER THE EDIT WITH FFMPEG INSTEAD OF BLENDER (ffmpeg_render.py)
   dissolve of a carried shot (a plain cut here), and the tall video's captions are drawn by ffmpeg in a
   similar style, not checked against Blender's. Planning and checking still need Blender.
   ffmpeg: no signed Windows build exists; Gyan's 9.1 essentials build ran under Smart App Control on this PC.
-  Put ffmpeg.exe in ..\TakeEditor_toolsfmpeg\<any folder>in, or set TAKEEDITOR_FFMPEG, or have it on the path.
+  Put ffmpeg.exe in ..\TakeEditor_tools\ffmpeg\<any folder>\bin, or set TAKEEDITOR_FFMPEG, or have it on the path.
 
 JUST TALK (no script)
   With no script loaded, Record (or "Just talk, no script" on the welcome screen) starts a free take: the strip
@@ -342,7 +358,8 @@ JUST TALK (no script)
   kept); a rerun with a new look about 25.
   Another look for one run: make_edit.py <take.mp4> --look evening
   Keep an earlier edit to compare: make_edit.py <take.mp4> --out <a new folder>
-  A stumble: make_edit.py <take.mp4> --cut 45.6-51.1 (take seconds; the shot changes at the cut).
+  A stumble: make_edit.py <take.mp4> --cut 45.6-51.1 (take seconds; the shot changes at the cut, and the words
+  inside the cut are taken out of the captions too).
   A line read again later (a pickup): record just that line, then
     make_edit.py <take.mp4> --pickup "312.45-317.40=<pickup.mp4>"
   The take's seconds 312.45-317.40 are replaced by the same words from the pickup file. The words are found in it by
@@ -355,7 +372,7 @@ JUST TALK (no script)
   track_face.ps1 (Windows face detector), take_srt.py (word times, captions), lip_sync.py and cam_sync.py (picture
   against sound), depth_take.py and focus_track.py (blur depth and focus), grade_take.py (the look), edit_take.py
   (the render), qa_edit.py (the check).
-  The studio's roles (cut, colour, sound, words, quality) are written down as agents in .claudegents\.
+  The studio's roles (cut, colour, sound, words, quality) are written down as agents in .claude\agents\.
 
 
 PODCAST (audio only)

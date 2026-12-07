@@ -41,6 +41,9 @@ def mixdown(path, out_wav, rate, mono):
     sc.render.fps, sc.render.fps_base = 100, 1
     st = sc.sequence_editor_create().strips.new_sound("a", path, channel=1, frame_start=1)
     sc.frame_start, sc.frame_end = 1, st.frame_final_end
+    # A stereo file mixed down to MONO is the SUM of left and right in Blender: +6 dB, and a voice over half scale is cut off flat (found Dec 7).
+    # Half volume makes it the average, which is what a mono mix means.
+    if mono and st.sound.channels != "MONO": st.volume = 0.5
     with bpy.context.temp_override(scene=sc):
         bpy.ops.sound.mixdown(filepath=out_wav, container="WAV", codec="PCM", format="S16",
                               mixrate=rate, channels="MONO" if mono else "STEREO")
@@ -298,11 +301,13 @@ for _ in range(2):
     if abs(now - a.lufs) < 0.3:
         break
     y = limit(y * 10 ** ((a.lufs - now) / 20), FS)
-y = lift(y)
+y_plain = y; y = lift(y.copy())
 after = loudness(y, FS)
 voice = os.path.join(build, name + "_voice.wav")
 w = wave.open(voice, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
-w.writeframes((np.clip(y, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
+# When the clean-up runs next, it gets the voice WITHOUT the review's level fixes: they go on after it, once.
+# (Until Dec 7 they were on both before and after: -6 dB asked gave -9.9.)
+w.writeframes((np.clip(y_plain if (a.clean and GAINS) else y, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
 os.remove(os.path.join(build, "_take_audio.wav"))
 if a.clean:
     # voice_clean.py needs scipy, which lives in the tts venv, not in Blender's Python
@@ -322,6 +327,9 @@ if a.clean:
                 c_ = lift(c_.copy()); w = wave.open(cleaned, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
                 w.writeframes((np.clip(c_, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
             else: print("EDIT gain not applied: the cleaned voice is not in the form expected")
+    elif GAINS:                                                # no clean-up after all: the voice with the fixes on it
+        w = wave.open(voice, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
+        w.writeframes((np.clip(y, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
 if a.voice:
     given = mixdown(os.path.abspath(a.voice), os.path.join(build, "_given_voice.wav"), FS, mono=True)
     os.remove(os.path.join(build, "_given_voice.wav"))
@@ -562,10 +570,40 @@ def srt_cues(path):
     def secs(t):
         h, m, s_ = t.replace(",", ".").split(":"); return int(h) * 3600 + int(m) * 60 + float(s_)
     cues = []
-    for b in re.split(r"\n\s*\n", open(path, encoding="utf-8").read().strip()):
-        lines = b.strip().splitlines()
-        if len(lines) < 3: continue
-        s0, s1 = [secs(v.strip()) for v in lines[1].split("-->")]
+    blocks_ = [b.strip().splitlines() for b in re.split(r"\n\s*\n", open(path, encoding="utf-8").read().strip())]
+    blocks_ = [[secs(v.strip()) for v in l[1].split("-->")] + [[x.strip() for x in l[2:]]] for l in blocks_ if len(l) >= 3]
+    # Words inside a stretch that was cut on request are gone from the sound, so they go from the captions too.
+    # (Until Dec 7 they stayed on screen: the caption showed a sentence nobody says.) Only cuts that were asked for:
+    # a trimmed pause holds no word, and a word's end time often runs on into the pause after it.
+    asked = [c for c, w in zip(plan.get("cuts", []), plan.get("cut_why", [])) if w == "asked"] if plan else []
+    wfile = plan.get("words") if plan else None
+    if asked and wfile and os.path.exists(wfile):
+        ws = json.load(open(wfile, encoding="utf-8"))["words"]
+
+        def gone(w):
+            v0, v1 = w["t0"], max(min(w["t1"], w["t0"] + 0.7), w["t0"] + 0.05)        # the voiced part of the word
+            return any(min(v1, c1) - max(v0, c0) > 0.5 * (v1 - v0) for c0, c1 in asked)
+        n_gone, kept_blocks = 0, []
+        for i, (s0, s1, lines) in enumerate(blocks_):
+            lo = s0 + SRT_START - 0.03; hi = blocks_[i + 1][0] + SRT_START - 0.03 if i + 1 < len(blocks_) else 1e9
+            mine = [w for w in ws if lo <= w["t0"] < hi]
+            if not any(gone(w) for w in mine): kept_blocks.append([s0, s1, lines]); continue
+            if sum(len(l.split()) for l in lines) != len(mine):
+                print("EDIT warning: the caption at take %.1f s runs into a cut and its words could not be matched: check that caption" % (s0 + SRT_START), flush=True)
+                kept_blocks.append([s0, s1, lines]); continue
+            k, new, stay = 0, [], [w for w in mine if not gone(w)]
+            for l in lines:
+                toks = l.split(); left = [t_ for j, t_ in enumerate(toks) if not gone(mine[k + j])]; k += len(toks)
+                if left: new.append(" ".join(left))
+            n_gone += len(mine) - len(stay)
+            if not stay: continue                                   # every word of this caption was cut
+            if gone(mine[0]): s0 = stay[0]["t0"] - SRT_START           # it now starts on its first word that is left
+            if gone(mine[-1]): s1 = max(s0 + 0.3, min(s1, stay[-1]["t1"] - SRT_START))
+            kept_blocks.append([s0, s1, new])
+        blocks_ = kept_blocks
+        if n_gone: print("EDIT %d cut word(s) taken out of the captions" % n_gone, flush=True)
+    for s0, s1, lines_ in blocks_:
+        lines = ["", ""] + lines_
         t0 = edit_time(s0)
         if t0 is None:                  # the cue starts inside a removed pause: it starts where the cut resumes
             t0 = next((edit_time(n0 - SRT_START) for (p0, p1), (n0, n1) in zip(keep, keep[1:]) if p1 < s0 + SRT_START <= n0), None)

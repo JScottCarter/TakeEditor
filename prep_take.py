@@ -32,6 +32,7 @@ sc.frame_start, sc.frame_end = 1, st.frame_final_end - 1
 sc.frame_step = max(1, int(round(fps / a.fps)))
 
 wav = os.path.join(a.out, "audio16k.wav")
+if snd.sound.channels != "MONO": snd.volume = 0.5        # MONO mixdown sums left and right: half volume makes it the average, not a clipped +6 dB
 bpy.ops.sound.mixdown(filepath=wav, container="WAV", codec="PCM", format="S16", mixrate=16000, channels="MONO")
 sc.render.image_settings.media_type = "IMAGE"
 sc.render.image_settings.file_format = "JPEG"; sc.render.image_settings.quality = 90

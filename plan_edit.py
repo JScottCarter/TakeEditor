@@ -652,7 +652,7 @@ else: picture_late = 0.0
 
 plan = {"take": take, "fps": fps, "size": [int(take_w), int(take_h)], "picture": picture, "picture_late": picture_late, "sync": sync_note,
         "start": round(start, 2), "end": round(end, 2), "voice": [round(voice0, 2), round(voice1, 2)],
-        "cuts": [[c[0], c[1]] for c in cuts], "cut_why": [c[2] for c in cuts], "srt": srt, "srt_start": wd["start"], "shots": shots}
+        "cuts": [[c[0], c[1]] for c in cuts], "cut_why": [c[2] for c in cuts], "srt": srt, "srt_start": wd["start"], "words": words_json, "shots": shots}
 if cam2: plan["cam2"] = cam2
 if pickups: plan["pickups"] = [{k_: v for k_, v in pk.items() if not k_.startswith("_")} for pk in pickups]
 plan_path = os.path.join(out, base + "_edit.json")

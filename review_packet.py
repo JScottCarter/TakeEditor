@@ -78,16 +78,27 @@ ap.add_argument("--round", type=int, default=1); ap.add_argument("--sheet-width"
 ap.add_argument("--second-look", help="a JSON file {changes: [text], around_take: [take seconds], already_raised: [text]}: the packet then holds only "
                 "the stretches around those changes, no pictures, and tells the reviewer what was changed and what is already settled")
 a = ap.parse_args()
+if a.second_look and not os.path.exists(a.second_look): sys.exit("PACKET the --second-look file is not there: %s" % a.second_look)
 SL = json.load(open(a.second_look, encoding="utf-8")) if a.second_look else None
 edit = os.path.abspath(a.edit)
-cands = glob.glob(os.path.join(edit, (a.take or "*") + "_" + a.shape + "_QA.json"))
-if not cands:                                    # an edit made before the check kept its numbers, or with --no-check: check it now
-    vids = [v for v in glob.glob(os.path.join(edit, (a.take or "*") + "_" + a.shape + ".mp4")) if os.path.exists(v[:-len(a.shape) - 5] + "_edit.json")]
-    if len(vids) == 1:
-        print("PACKET this edit has no check yet: checking the video first (a few minutes)...", flush=True)
-        subprocess.call([sys.executable, os.path.join(HERE, "qa_edit.py"), vids[0], "--plan", vids[0][:-len(a.shape) - 5] + "_edit.json"])
-        cands = glob.glob(os.path.join(edit, (a.take or "*") + "_" + a.shape + "_QA.json"))
-if len(cands) != 1: sys.exit("PACKET wanted one checked %s video in %s, found %d (build it with make_edit.py, or give --take)" % (a.shape, edit, len(cands)))
+# The packet is about ONE finished video. It is found by the video itself (not by a check file, which can be old or
+# another take's), and the check is run again whenever it is missing or older than the video (Dec 7).
+kind_ = "wide" if a.shape == "16x9" else "tall" if a.shape == "9x16" else a.shape
+if not os.path.isdir(edit): sys.exit("PACKET there is no such folder: %s. Give the edit folder, the one that holds the finished video." % edit)
+vids = sorted(v for v in glob.glob(os.path.join(edit, (a.take or "*") + "_" + a.shape + ".mp4")) if os.path.exists(v[:-len(a.shape) - 5] + "_edit.json"))
+if not vids:
+    sys.exit("PACKET there is no finished %s video%s in %s. Make the video first, then review its edit folder."
+             % (kind_, " of the take " + a.take if a.take else "", edit))
+if len(vids) > 1:
+    sys.exit("PACKET this folder holds the videos of %d takes (%s). It needs to know which one. In the Teleprompter: pick the take, then press Review this edit. With a .bat file or the command line: add the take's name (--take <name>)."
+             % (len(vids), ", ".join(os.path.basename(v)[:-len(a.shape) - 5] for v in vids)))
+qj_ = vids[0][:-4] + "_QA.json"
+if not os.path.exists(qj_) or os.path.getmtime(qj_) < os.path.getmtime(vids[0]) - 2:
+    print("PACKET %s: checking the video first (a few minutes)..." % ("this edit has no check yet" if not os.path.exists(qj_) else "the check is older than the video"), flush=True)
+    subprocess.call([sys.executable, os.path.join(HERE, "qa_edit.py"), vids[0], "--plan", vids[0][:-len(a.shape) - 5] + "_edit.json"])
+if not os.path.exists(qj_) or os.path.getmtime(qj_) < os.path.getmtime(vids[0]) - 2:
+    sys.exit("PACKET the check of %s did not finish, so there is nothing to review yet. See the lines above." % os.path.basename(vids[0]))
+cands = [qj_]
 name = os.path.basename(cands[0])[:-len("_QA.json")]; base = name[:-len(a.shape) - 1]
 Q = json.load(open(cands[0], encoding="utf-8"))
 pl = json.load(open(os.path.join(edit, base + "_edit.json"), encoding="utf-8"))
