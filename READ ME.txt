@@ -274,6 +274,9 @@ EDIT AND REVIEW IN ONE GO (Edit Take (with review).bat, or agent_edit.py --ai <p
   then looks once more, at the changed stretches only (20 s each side, no pictures, and it is told what is already
   known). --ask: what would change the words opens the yes/no window, and what you tick is applied.
   Review Edit (AI).bat reviews an edit folder that is already built and changes nothing in it.
+  It opens a window (review_window.ps1): the three steps, how far it is, exactly what would be sent and to whom,
+  and a Send and a Don't send button. Nothing is sent before Send. The Teleprompter's "Review this edit" button
+  opens the same window. The check's working pictures go to %LOCALAPPDATA%\TakeEditor\work, not the edit folder.
   Settings, so you need not type them: editor_settings.json in the editor's folder or beside the takes folder (copy
   editor_settings.example.json): ai (off, claude_code, anthropic_api, openai_api, command), ai_model, ai_url,
   ai_command, ai_tier (text or pictures), ai_experts, ai_rounds, rounds, token_budget. No key ever goes in it.
