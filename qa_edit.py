@@ -22,12 +22,16 @@ from PIL import Image, ImageDraw
 HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
 ap.add_argument("video"); ap.add_argument("--plan")
-ap.add_argument("--keep", action="store_true", help="keep the frames it pulled (in _build\\qa_<name>)")
+ap.add_argument("--keep", action="store_true", help="keep the frames it pulled (in %%LOCALAPPDATA%%\\TakeEditor\\work)")
 a = ap.parse_args()
 video = os.path.abspath(a.video)
 name = os.path.splitext(os.path.basename(video))[0]
 folder = os.path.dirname(video)
-work = os.path.join(folder, "_build", "qa_" + name)
+# The few hundred frames the check pulls and removes again stay out of the edit folder: in a synced folder (OneDrive)
+# writing and removing that many files brings up "Delete these items?" (seen Dec 6). They go to this PC's own app data.
+import hashlib, tempfile
+work = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "TakeEditor", "work",
+                    "qa_%s_%s" % (name[:60], hashlib.sha1(folder.lower().encode("utf-8")).hexdigest()[:8]))
 os.makedirs(work, exist_ok=True)
 for f in glob.glob(os.path.join(work, "*.jpg")): os.remove(f)          # our own frames from the last check
 

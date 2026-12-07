@@ -53,6 +53,17 @@ if a.from_settings:
     a.tier, a.token_budget = SET.get("ai_tier", "text"), int(SET.get("token_budget", 120000))
     while os.path.exists(os.path.join(edit, "review", "round_%d" % a.round, "findings.json")): a.round += 1
 rnd = os.path.join(edit, "review", "round_%d" % a.round)
+if a.from_settings:                                                 # the window a button or a .bat opens: say what it is before anything runs
+    who = {"claude_code": "Claude Code (your own sign-in)", "anthropic_api": "the Claude API", "openai_api": a.api_url or "the OpenAI API", "command": "the program named in editor_settings.json", "manual": "nobody (you paste it yourself)"}.get(a.provider, a.provider)
+    bar = "=" * 78
+    for ln in (bar, " REVIEW THIS EDIT", " Edit folder: " + edit, "",
+               " What this window does, in order:",
+               "  1. This PC checks the finished video, if it has not been checked yet (a few minutes).",
+               "     Nothing leaves the PC in this step.",
+               "  2. It lists what would be sent to your AI: " + who + ".",
+               "     Then it asks y or n. NOTHING IS SENT UNLESS YOU TYPE y.",
+               "  3. The AI's notes are saved as REVIEW.md in this edit's review folder and opened for you.",
+               "", " The video and the edit are not changed. Close this window at any time to stop.", bar, ""): print(ln, flush=True)
 sys.path.insert(0, HERE)
 TIERS = {"showrunner": "text", "copy-editor": "text", "sound-engineer": "text", "picture-editor": "pictures", "colorist": "pictures", "qa": "pictures"}
 ORDER = list(TIERS)
@@ -272,7 +283,7 @@ if not a.merge_only:
         if a.provider == "command": print("REVIEW where it goes after that is up to that program: a local model keeps it on this PC, a service's tool sends it to that service.")
         print("REVIEW what leaves this PC: the captions, the measurements" + (", and small still frames of the video" if (pages and any(TIERS[e] == "pictures" for e in todo)) else "") + ". No video or sound file.")
         if est > a.token_budget: sys.exit("REVIEW stopped: that is over the budget of %d tokens. Raise --token-budget, or name fewer --experts." % a.token_budget)
-        if not a.yes and input("REVIEW send it? (y/n) ").strip().lower() != "y": sys.exit("REVIEW nothing sent")
+        if not a.yes and input("REVIEW send it? Type y and press Enter to send, or n and Enter to stop without sending anything: ").strip().lower() != "y": sys.exit("REVIEW nothing sent")
         first = [e for e in todo if e != "qa"]                      # the gate reads the others' findings, so it goes last
         run = run_api if API else run_cmd if a.provider == "command" else run_claude
         with ThreadPoolExecutor(max_workers=3) as ex: log = list(ex.map(run, first))
@@ -352,3 +363,6 @@ if a.from_settings and n("yes"):
     subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "review_decide.ps1"), rnd])
 print("REVIEW %d finding(s) from %d expert(s): %d the editor can fix, %d need your yes, %d for a person, %d source limits" % (len(merged), len(verdicts), n("auto"), n("yes"), n("person"), n("limit")))
 print("REVIEW wrote", os.path.join(rnd, "REVIEW.md"))
+if a.from_settings:
+    try: os.startfile(os.path.join(rnd, "REVIEW.md"))              # the notes, in whatever opens .md files here
+    except OSError: pass
