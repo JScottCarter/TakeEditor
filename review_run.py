@@ -1,7 +1,8 @@
 """Send a review packet to the experts with the AI you already have, and merge what they say.
 
-    python review_run.py <edit folder> [--round 1] [--provider claude_code|manual] [--experts showrunner,copy-editor]
-                         [--tier text|pictures] [--model sonnet] [--token-budget 120000] [--yes] [--merge-only]
+    python review_run.py <edit folder> [--round 1] [--provider manual|claude_code|anthropic_api|openai_api]
+                         [--experts showrunner,copy-editor] [--tier text|pictures] [--model <name>] [--api-url <address>]
+                         [--key-file <file>] [--token-budget 120000] [--yes] [--merge-only]
 
 The packet (review_packet.py make) is built first if it is not there. Then, per provider:
   manual       nothing is sent. It tells you which PASTE_<role>.md to paste into any chat app (Claude, ChatGPT,
@@ -9,6 +10,13 @@ The packet (review_packet.py make) is built first if it is not there. Then, per 
   claude_code  runs the Claude Code program ("claude") once per expert, each in its own fresh session, in the packet
                folder, allowed to read files and nothing else. It uses the login Claude Code already has: this
                editor never sees, asks for or stores a key.
+  anthropic_api  sends each expert's PASTE file (and, for picture experts, the sheet pictures) straight to Anthropic's
+               Messages API. Model: opus (the default), sonnet, haiku, or a full model name.
+  openai_api   the same over the "chat completions" form that OpenAI, Ollama and LM Studio all speak. --model is
+               required. For a model on this PC: --api-url http://localhost:11434/v1 (Ollama) and no key at all.
+  The two API providers read the key from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY) or from a one-line
+  text file you make yourself: --key-file, or <your user folder>\\.takeeditor\\anthropic_key.txt / openai_key.txt.
+  The key is never asked for, printed, logged or copied anywhere.
 --tier text (the default) runs only the experts that read text; --tier pictures adds the ones that look at frames.
 Before anything is sent it prints the estimate and stops if it is over --token-budget (or asks, without --yes).
 What was sent and what it cost is logged in <round>\\review_log.json.
@@ -17,14 +25,15 @@ Then it merges: findings.json (every valid finding, sorted by time, duplicates j
 ones set aside) and REVIEW.md, in three lists: the editor can fix these itself, these need your yes (they change
 words), these no software can fix.
 """
-import argparse, json, os, re, shutil, subprocess, sys, time
+import argparse, base64, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 ap = argparse.ArgumentParser()
-ap.add_argument("edit"); ap.add_argument("--round", type=int, default=1); ap.add_argument("--provider", default="manual", choices=["manual", "claude_code"])
-ap.add_argument("--experts"); ap.add_argument("--tier", default="text", choices=["text", "pictures"]); ap.add_argument("--model", default="sonnet")
+ap.add_argument("edit"); ap.add_argument("--round", type=int, default=1); ap.add_argument("--provider", default="manual", choices=["manual", "claude_code", "anthropic_api", "openai_api"])
+ap.add_argument("--experts"); ap.add_argument("--tier", default="text", choices=["text", "pictures"]); ap.add_argument("--model")
+ap.add_argument("--api-url"); ap.add_argument("--key-file")
 ap.add_argument("--token-budget", type=int, default=120000); ap.add_argument("--yes", action="store_true"); ap.add_argument("--merge-only", action="store_true")
 ap.add_argument("--shape", default="16x9"); ap.add_argument("--take")
 a = ap.parse_args()
@@ -82,6 +91,78 @@ def run_claude(e):
     return out
 
 
+CLAUDE = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
+FALLBACK = ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5")   # models that take "fallbacks"
+API = a.provider.endswith("_api")
+if a.provider == "claude_code": a.model = a.model or "sonnet"
+if a.provider == "anthropic_api": a.model = CLAUDE.get(a.model or "opus", a.model)
+BASE = (a.api_url or os.environ.get("ANTHROPIC_BASE_URL" if a.provider == "anthropic_api" else "OPENAI_BASE_URL")
+        or ("https://api.anthropic.com" if a.provider == "anthropic_api" else "https://api.openai.com/v1")).rstrip("/")
+
+
+def api_key():
+    """From the environment or a file the user made. Never printed, logged or written anywhere."""
+    name = "ANTHROPIC_API_KEY" if a.provider == "anthropic_api" else "OPENAI_API_KEY"
+    if os.environ.get(name): return os.environ[name].strip()
+    f = a.key_file or os.path.join(os.path.expanduser("~"), ".takeeditor", name.split("_")[0].lower() + "_key.txt")
+    return open(f, encoding="utf-8-sig").read().strip() if os.path.exists(f) else ""
+
+
+def post(url, headers, body):
+    req = urllib.request.Request(url, json.dumps(body).encode("utf-8"), dict(headers, **{"Content-Type": "application/json"}))
+    try:
+        with urllib.request.urlopen(req, timeout=900) as r: return json.loads(r.read().decode("utf-8")), None
+    except urllib.error.HTTPError as x:
+        try: msg = json.loads(x.read().decode("utf-8", "replace")).get("error", {}).get("message", "")
+        except Exception: msg = ""
+        return None, "the service answered %d%s" % (x.code, ": " + msg[:300] if msg else "")
+    except (urllib.error.URLError, OSError, ValueError) as x: return None, "could not reach %s (%s)" % (url, str(getattr(x, "reason", x))[:200])
+
+
+def run_api(e):
+    """One request per expert, nothing shared between them: the PASTE file is the whole brief with the facts in it."""
+    text = open(os.path.join(rnd, "PASTE_%s.md" % e), encoding="utf-8").read()
+    if e == "qa":                                                   # the gate also reads what the others found
+        for o in ORDER[:-1]:
+            fp = os.path.join(rnd, "findings_%s.json" % o)
+            if os.path.exists(fp): text += "\n\n## findings_%s.json\n" % o + open(fp, encoding="utf-8-sig").read()
+    text += "\n\nYour whole reply must be the JSON object and nothing else."
+    pics = [base64.standard_b64encode(open(os.path.join(rnd, "evidence", f), "rb").read()).decode("ascii") for f in pages] if TIERS[e] == "pictures" else []
+    key = api_key(); out = {"expert": e, "ok": False}
+    for attempt in (1, 2):                                          # a reply that is not valid JSON gets one more try
+        t = time.time()
+        if a.provider == "anthropic_api":
+            body = {"model": a.model, "max_tokens": 16000, "messages": [{"role": "user", "content":
+                    [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}} for b in pics] + [{"type": "text", "text": text}]}]}
+            head = {"x-api-key": key, "anthropic-version": "2026-10-21"}
+            if a.model in FALLBACK: body["fallbacks"] = "default"; head["anthropic-beta"] = "server-side-fallback-2026-07-01"
+            R, err = post(BASE + "/v1/messages", head, body)
+        else:
+            body = {"model": a.model, "messages": [{"role": "user", "content": [{"type": "text", "text": text}]
+                    + [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b}} for b in pics]}]}
+            R, err = post(BASE + "/chat/completions", {"Authorization": "Bearer " + key} if key else {}, body)
+        out["seconds"] = round(time.time() - t)
+        if err: out["error"] = err; break
+        u = R.get("usage") or {}
+        if a.provider == "anthropic_api":
+            reply = "".join(b.get("text", "") for b in R.get("content", []) if b.get("type") == "text"); stop = R.get("stop_reason")
+            tin = sum(u.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")); tout = u.get("output_tokens") or 0
+            out["model"] = R.get("model", a.model)                  # another model's name here means the first one declined and a fallback answered
+        else:
+            ch = (R.get("choices") or [{}])[0]; reply = (ch.get("message") or {}).get("content") or ""; stop = ch.get("finish_reason")
+            if isinstance(reply, list): reply = "".join(b.get("text", "") for b in reply if isinstance(b, dict))
+            tin = u.get("prompt_tokens") or 0; tout = u.get("completion_tokens") or 0
+        out["tokens_in"] = out.get("tokens_in", 0) + tin; out["tokens_out"] = out.get("tokens_out", 0) + tout
+        if stop == "refusal": out["error"] = "the model declined to answer"; break
+        if stop in ("max_tokens", "length"): out["error"] = "the reply was cut off at the length limit"; break
+        try: d = parse(reply)
+        except ValueError: d = None
+        if d and "findings" in d:
+            json.dump(d, open(os.path.join(rnd, "findings_%s.json" % e), "w", encoding="utf-8"), indent=1); out["ok"] = True; out.pop("error", None); break
+        out["error"] = "the reply was not the JSON asked for"; text += "\n\nYour last reply was not a JSON object. Reply with the JSON object only."
+    return out
+
+
 if not a.merge_only:
     todo = [e for e in experts if not os.path.exists(os.path.join(rnd, "findings_%s.json" % e))]
     skip = [e for e in experts if e not in todo]
@@ -94,21 +175,26 @@ if not a.merge_only:
         print("REVIEW then: python review_run.py \"%s\" --round %d --merge-only" % (edit, a.round))
         if todo: sys.exit(0)
     elif todo:
-        if not shutil.which("claude"): sys.exit("REVIEW the Claude Code program (\"claude\") is not installed or not on the path. Use --provider manual, or install Claude Code and sign in.")
+        if a.provider == "openai_api" and not a.model: sys.exit("REVIEW --provider openai_api needs --model <the model's name at that service>.")
+        if a.provider == "anthropic_api" and not api_key(): sys.exit("REVIEW no key found. Set ANTHROPIC_API_KEY, or put the key in a one-line text file and name it with --key-file. Nothing was sent.")
+        if a.provider == "openai_api" and not api_key() and "api.openai.com" in BASE: sys.exit("REVIEW no key found. Set OPENAI_API_KEY, or put the key in a one-line text file and name it with --key-file. Nothing was sent.")
+        if a.provider == "claude_code" and not shutil.which("claude"): sys.exit("REVIEW the Claude Code program (\"claude\") is not installed or not on the path. Use --provider manual, or install Claude Code and sign in.")
         est = sum(estimate(e) for e in todo)
-        print("REVIEW will send to Claude Code (model %s): %d expert(s), %s, about %d tokens of reading in all (each expert also carries Claude Code's own overhead)."
-              % (a.model, len(todo), "%d pictures each for the picture experts" % len(pages) if any(TIERS[e] == "pictures" for e in todo) else "text only", est))
+        print("REVIEW will send to %s (model %s): %d expert(s), %s, about %d tokens of reading in all%s."
+              % ("Claude Code" if not API else BASE, a.model, len(todo), "%d pictures each for the picture experts" % len(pages) if any(TIERS[e] == "pictures" for e in todo) else "text only", est,
+                 "" if API else " (each expert also carries Claude Code's own overhead)"))
         print("REVIEW what leaves this PC: the captions, the measurements" + (", and small still frames of the video" if any(TIERS[e] == "pictures" for e in todo) else "") + ". No video or sound file.")
         if est > a.token_budget: sys.exit("REVIEW stopped: that is over the budget of %d tokens. Raise --token-budget, or name fewer --experts." % a.token_budget)
         if not a.yes and input("REVIEW send it? (y/n) ").strip().lower() != "y": sys.exit("REVIEW nothing sent")
         first = [e for e in todo if e != "qa"]                      # the gate reads the others' findings, so it goes last
-        with ThreadPoolExecutor(max_workers=3) as ex: log = list(ex.map(run_claude, first))
-        if "qa" in todo: log.append(run_claude("qa"))
+        run = run_api if API else run_claude
+        with ThreadPoolExecutor(max_workers=3) as ex: log = list(ex.map(run, first))
+        if "qa" in todo: log.append(run("qa"))
         for r in log:
             print("REVIEW %-15s %s  %ss, %s tokens in, %s out%s" % (r["expert"], "ok" if r["ok"] else "FAILED: " + r.get("error", ""), r.get("seconds"),
                   r.get("tokens_in", "?"), r.get("tokens_out", "?"), ", $%.2f" % r["cost_usd"] if r.get("cost_usd") else ""))
         lp = os.path.join(rnd, "review_log.json"); old = json.load(open(lp)) if os.path.exists(lp) else []
-        json.dump(old + [{"when": time.strftime("%Y-%m-%d %H:%M"), "provider": a.provider, "model": a.model, "sent": ["briefs", "facts.json", "transcript.txt", "house_rules.md"]
+        json.dump(old + [{"when": time.strftime("%Y-%m-%d %H:%M"), "provider": a.provider, "model": a.model, "to": BASE if API else "claude", "sent": ["briefs", "facts.json", "transcript.txt", "house_rules.md"]
                           + (["evidence (%d pictures)" % len(pages)] if any(TIERS[e] == "pictures" for e in todo) else []), "runs": log}], open(lp, "w"), indent=1)
 
 # ---- merge

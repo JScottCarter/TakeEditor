@@ -226,7 +226,7 @@ EDIT, CHECK AND FIX BY ITSELF (Edit Take (auto fix).bat, or agent_edit.py)
   was tried and dropped, what is left for a person. No AI is used and nothing leaves the PC.
 
 REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.py)
-  python review_run.py <edit folder> [--provider manual|claude_code] [--tier text|pictures] [--experts a,b]
+  python review_run.py <edit folder> [--provider manual|claude_code|anthropic_api|openai_api] [--tier text|pictures] [--experts a,b]
   The PC measures; the AI only judges. review_packet.py writes <edit>\review\round_1: facts.json (the check, every
   shot, cut and caption, levels, where speech and script differ), transcript.txt, house_rules.md, small pages of
   the check's picture sheet, and a brief per expert: showrunner, copy-editor, sound-engineer (text only),
@@ -236,6 +236,13 @@ REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.
                  reply as findings_<expert>.json, then run again with --merge-only.
     claude_code  runs Claude Code once per expert, each a fresh session that can only read the packet. It uses
                  the sign-in Claude Code already has; the editor never asks for or keeps a key.
+    anthropic_api  sends each expert's brief (and the sheet pictures, for picture experts) to Anthropic's API.
+                 --model opus (default), sonnet, haiku or a full model name.
+    openai_api   the same in the form OpenAI, Ollama and LM Studio speak; --model is required. A model on this
+                 PC: --api-url http://localhost:11434/v1 (Ollama), no key, and nothing leaves the PC.
+                 The API providers read the key from ANTHROPIC_API_KEY / OPENAI_API_KEY, or from a one-line text
+                 file you make yourself (--key-file). The editor never asks for, prints, logs or copies a key.
+                 Tested against a stand-in server only: not yet run against the real services or a local model.
   It prints what will be sent and a token estimate first, and stops over --token-budget. The result is REVIEW.md:
   what the editor can fix itself, what needs your yes (anything that changes words), what no software can fix.
   house_rules.md (in the editor's folder, beside the takes folder, or in the edit folder) lists what you have
