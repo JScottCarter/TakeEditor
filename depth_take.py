@@ -17,7 +17,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--take")
 ap.add_argument("--image", help="one camera snapshot instead of a take (the Look window); writes --depth-out")
 ap.add_argument("--depth-out", help="with --image: the depth .png to write")
-ap.add_argument("--out", help="default: %LOCALAPPDATA%/Teleprompter/depth")
+ap.add_argument("--out", help="default: %%LOCALAPPDATA%%/Teleprompter/depth")
 ap.add_argument("--size", type=int, default=960, help="width of the depth frames")
 ap.add_argument("--keep-frames", action="store_true")
 ap.add_argument("--serve", action="store_true", help="stay open for the Look window's live camera: one line of JSON "

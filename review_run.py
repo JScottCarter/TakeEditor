@@ -2,7 +2,7 @@
 
     python review_run.py <edit folder> [--round 1] [--provider manual|claude_code|anthropic_api|openai_api]
                          [--experts showrunner,copy-editor] [--tier text|pictures] [--model <name>] [--api-url <address>]
-                         [--key-file <file>] [--token-budget 120000] [--yes] [--merge-only]
+                         [--key-file <file>] [--token-budget 200000] [--yes] [--merge-only]
 
 The packet (review_packet.py make) is built first if it is not there. Then, per provider:
   manual       nothing is sent. It tells you which PASTE_<role>.md to paste into any chat app (Claude, ChatGPT,
@@ -21,9 +21,11 @@ The packet (review_packet.py make) is built first if it is not there. Then, per 
 Before anything is sent it prints the estimate and stops if it is over --token-budget (or asks, without --yes).
 What was sent and what it cost is logged in <round>\\review_log.json.
 
-Then it merges: findings.json (every valid finding, sorted by time, duplicates joined, house-rule and source-limit
-ones set aside) and REVIEW.md, in three lists: the editor can fix these itself, these need your yes (they change
-words), these no software can fix.
+Then it merges: findings.json (every valid finding, sorted by time, duplicates joined) and REVIEW.md, in lists: the
+editor can fix these itself, these need your yes (they change words), the reviewers disagree (two different fixes
+for the same place: neither is applied, you pick), for a person, the recording itself (no software can fix them),
+and set aside (the reviewer marked it as settled by the house rules, or it names the quoted words of a rule: never
+acted on, still listed so you can see it).
 """
 import argparse, base64, glob, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +38,7 @@ ap.add_argument("--command", help="for --provider command: a command line that r
                 "{prompt_file} is replaced by a file holding the same brief, {pictures} by the sheet pages (quoted, space between), {folder} by the round folder")
 ap.add_argument("--experts"); ap.add_argument("--tier", default="text", choices=["text", "pictures"]); ap.add_argument("--model")
 ap.add_argument("--api-url"); ap.add_argument("--key-file")
-ap.add_argument("--token-budget", type=int, default=120000); ap.add_argument("--yes", action="store_true"); ap.add_argument("--merge-only", action="store_true")
+ap.add_argument("--token-budget", type=int, default=200000); ap.add_argument("--yes", action="store_true"); ap.add_argument("--merge-only", action="store_true")
 ap.add_argument("--shape", default="16x9"); ap.add_argument("--take")
 ap.add_argument("--no-full-frames", action="store_true", help="do not send a full-size frame when a picture expert says the small sheet is not enough (cannot_tell)")
 ap.add_argument("--second-look", help="passed to review_packet.py: a second look that holds only what changed since the last review")
@@ -63,8 +65,9 @@ if a.from_settings:
     a.provider = SET.get("ai") or "claude_code"                     # no setting at all: Claude Code, as the .bat and the READ ME say
     a.model, a.api_url, a.command, a.experts = SET.get("ai_model"), SET.get("ai_url"), SET.get("ai_command"), SET.get("ai_experts")
     if isinstance(a.experts, list): a.experts = ",".join(str(e_) for e_ in a.experts)
-    if not str(SET.get("token_budget", 120000)).isdigit(): sys.exit("REVIEW \"token_budget\" in editor_settings.json must be a whole number. Nothing was sent.")
-    a.tier, a.token_budget = SET.get("ai_tier", "text"), int(SET.get("token_budget", 120000))
+    if not str(SET.get("token_budget", 200000)).isdigit(): sys.exit("REVIEW \"token_budget\" in editor_settings.json must be a whole number. Nothing was sent.")
+    a.tier, a.token_budget = SET.get("ai_tier", "text"), int(SET.get("token_budget", 200000))
+    if a.tier not in ("text", "pictures"): sys.exit("REVIEW \"ai_tier\" in editor_settings.json is \"%s\"; it must be \"text\" or \"pictures\". Nothing was sent." % a.tier)
 
 
 def stale(folder):
@@ -110,7 +113,7 @@ mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
 
 if not os.path.exists(os.path.join(rnd, "facts.json")):
     cmd = [PY, os.path.join(HERE, "review_packet.py"), "make", edit, "--round", str(a.round), "--shape", a.shape] + (["--take", a.take] if a.take else []) + (["--second-look", a.second_look] if a.second_look else [])
-    if subprocess.call(cmd): sys.exit("REVIEW could not make the packet")
+    if subprocess.call(cmd): sys.exit("REVIEW the measurements for the reviewers could not be put together: the line above says why. Nothing was sent.")
 experts = [e.strip() for e in a.experts.split(",")] if a.experts else [e for e in ORDER if a.tier == "pictures" or TIERS[e] == "text"]
 bad = [e for e in experts if e not in TIERS]
 if bad: sys.exit("REVIEW no such expert: %s (there are: %s)" % (", ".join(bad), ", ".join(ORDER)))
@@ -328,17 +331,33 @@ if not a.merge_only:
         if a.provider == "claude_code" and not shutil.which("claude"): sys.exit("REVIEW the Claude Code program (\"claude\") is not installed or not on the path. Use --provider manual, or install Claude Code and sign in.")
         if a.provider == "command" and not a.command: sys.exit("REVIEW --provider command needs --command \"<a command line that reads the brief and prints the reply>\".")
         est = sum(estimate(e) for e in todo)
-        print("REVIEW will send to %s (model %s): %d expert(s), %s, about %d tokens of reading in all%s."
-              % ("the command you named" if a.provider == "command" else "Claude Code" if not API else BASE, a.model or "its own", len(todo), "%d pictures each for the picture experts" % len(pages) if (pages and any(TIERS[e] == "pictures" for e in todo)) else "text only", est,
-                 "" if API or a.provider == "command" else " (each expert also carries Claude Code's own overhead)"))
+        # Full-size frames (when a picture reviewer cannot tell from the small sheet) are part of what the one yes
+        # covers, so they are counted and said here, at the most they can be (until Dec 7 they went out unannounced).
+        pic_ = [e for e in todo if TIERS[e] == "pictures"] if pages and not a.no_full_frames else []
+        FULL_MAX, FULL_TOK = 6, 2100                                 # frames per reviewer; one frame up to 1568 px wide
+        extra = len(pic_) * (FULL_MAX * FULL_TOK + 2500)
+        est_low, est = est, est + extra
+        print("REVIEW will send to %s%s: %d reviewer(s), %s, about %d words of reading in all (your AI plan or bill counts that as about %d tokens)%s."
+              % ("the command you named" if a.provider == "command" else "Claude Code" if not API else BASE, " (model %s)" % a.model if a.model else "", len(todo), "%d pictures each for the picture reviewers" % len(pages) if (pages and any(TIERS[e] == "pictures" for e in todo)) else "text only", est * 3 // 4 // 100 * 100, est,
+                 "" if API or a.provider == "command" else "; each reviewer also carries Claude Code's own overhead"))
+        if pic_: print("REVIEW also: where a picture reviewer cannot tell from the small pictures, the full-size frame of that moment is sent to it too, "
+                       "at most %d frames for each of the %d picture reviewer(s). That is counted in the figure above (up to %d of the tokens)." % (FULL_MAX, len(pic_), extra))
         if a.provider == "command": print("REVIEW where it goes after that is up to that program: a local model keeps it on this PC, a service's tool sends it to that service.")
-        print("REVIEW what leaves this PC: the captions, the measurements" + (", and small still frames of the video" if (pages and any(TIERS[e] == "pictures" for e in todo)) else "") + ". No video or sound file.")
-        if est > a.token_budget: sys.exit("REVIEW stopped: that is over the budget of %d tokens. Raise --token-budget, or name fewer --experts." % a.token_budget)
+        print("REVIEW what leaves this PC: the captions, the measurements" + (", and small still frames of the video" if (pages and any(TIERS[e] == "pictures" for e in todo)) else "")
+              + (" (and the few full-size frames above)" if pic_ else "") + ". No video or sound file.")
+        if est > a.token_budget:
+            txt_ = [e for e in todo if TIERS[e] == "text"]; fit_ = sum(estimate(e) for e in txt_)
+            how_ = ("In editor_settings.json, raise \"token_budget\" to %d or more" % (est // 1000 * 1000 + 1000)) if a.from_settings else ("Raise --token-budget to %d or more" % (est // 1000 * 1000 + 1000))
+            if txt_ and len(txt_) < len(todo) and fit_ <= a.token_budget:
+                how_ += (", or set \"ai_tier\" to \"text\"" if a.from_settings else ", or use --tier text") + ": the %d reviewer(s) that read text only come to about %d" % (len(txt_), fit_)
+            elif len(todo) > 1: how_ += ", or name fewer reviewers (\"ai_experts\")" if a.from_settings else ", or name fewer with --experts"
+            sys.exit("REVIEW stopped, nothing was sent: this review would be about %d tokens of reading, which is over the limit you set for one review (%d). %s." % (est, a.token_budget, how_))
         if a.gui: print("REVIEW ASK", flush=True)                    # the window shows its Send and Cancel buttons on this line
         if a.gui and not a.yes:
             if sys.stdin.readline().strip().lower() != "y": sys.exit("REVIEW nothing sent")
         elif not a.yes and ask_("REVIEW send it? Type y and press Enter to send, or n and Enter to stop without sending anything: ").strip().lower() != "y": sys.exit("REVIEW nothing sent")
         first = [e for e in todo if e != "qa"]                      # the gate reads the others' findings, so it goes last
+        FULL_SENT = []
         run = run_api if API else run_cmd if a.provider == "command" else run_claude
         with ThreadPoolExecutor(max_workers=3) as ex: log = list(ex.map(run, first))
         if "qa" in todo: log.append(run("qa"))
@@ -346,7 +365,7 @@ if not a.merge_only:
             fp = os.path.join(rnd, "findings_%s.json" % e)
             try: d0 = parse(open(fp, encoding="utf-8-sig").read())
             except (OSError, ValueError): continue
-            ct = [f for f in (d0 or {}).get("findings", []) if f.get("cannot_tell") is True and num(f.get("t0")) is not None][:6]
+            ct = [f for f in (d0 or {}).get("findings", []) if isinstance(f, dict) and f.get("cannot_tell") is True and num(f.get("t0")) is not None][:FULL_MAX]
             if not ct: continue
             shots_ = full_frames(e, ct)
             if not shots_: print("REVIEW %-15s asked for %d full-size frame(s); they could not be made" % (e, len(ct))); continue
@@ -363,18 +382,65 @@ if not a.merge_only:
             for f in (d1 or {}).get("findings", []): f.pop("cannot_tell", None)
             json.dump(dict(d0, findings=keep + (d1["findings"] if d1 else ct)), open(fp, "w", encoding="utf-8"), indent=1)   # no answer: the doubts stay as they were
             print("REVIEW %-15s %d full-size frame(s) sent for what it could not tell from the sheet" % (e, len(shots_)))
+            FULL_SENT.append("%s: %d full-size frame(s)" % (e, len(shots_)))
         for r in log:
             print("REVIEW %-15s %s  %ss, %s tokens in, %s out%s" % (r["expert"], "ok" if r["ok"] else "FAILED: " + r.get("error", ""), r.get("seconds"),
                   r.get("tokens_in", "?"), r.get("tokens_out", "?"), ", $%.2f" % r["cost_usd"] if r.get("cost_usd") else ""))
-        lp = os.path.join(rnd, "review_log.json"); old = json.load(open(lp)) if os.path.exists(lp) else []
-        json.dump(old + [{"when": time.strftime("%Y-%m-%d %H:%M"), "provider": a.provider, "model": a.model, "to": BASE if API else a.command.split()[0] if a.provider == "command" else "claude", "sent": ["briefs", "facts.json", "transcript.txt", "house_rules.md"]
-                          + (["evidence (%d pictures)" % len(pages)] if (pages and any(TIERS[e] == "pictures" for e in todo)) else []), "runs": log}], open(lp, "w"), indent=1)
+        lp = os.path.join(rnd, "review_log.json")
+        try: old = json.load(open(lp)) if os.path.exists(lp) else []
+        except (OSError, ValueError): old = []                       # an unreadable log does not lose a review that was paid for
+        if not isinstance(old, list): old = []
+        json.dump(old + [{"when": time.strftime("%Y-%m-%d %H:%M"), "provider": a.provider, "model": a.model, "to": BASE if API else (a.command.split() or ["command"])[0] if a.provider == "command" else "claude", "sent": ["briefs", "facts.json", "transcript.txt", "house_rules.md"]
+                          + (["evidence (%d pictures)" % len(pages)] if (pages and any(TIERS[e] == "pictures" for e in todo)) else []) + FULL_SENT, "announced_tokens": est, "runs": log}], open(lp, "w"), indent=1)
 
 # ---- merge
-ACTIONS = json.load(open(os.path.join(rnd, "findings_schema.json"), encoding="utf-8"))["actions"]
+try: ACTIONS = json.load(open(os.path.join(rnd, "findings_schema.json"), encoding="utf-8"))["actions"]
+except (OSError, ValueError, KeyError): sys.exit("REVIEW %s has no readable findings_schema.json, so it is not a review folder this can merge. Run the review again without --merge-only." % rnd)
 all_f, verdicts, invalid, dropped, outside = [], {}, [], [], []
-try: LENGTH = float(json.load(open(os.path.join(rnd, "facts.json"), encoding="utf-8")).get("length_seconds") or 0)
-except (OSError, ValueError): LENGTH = 0
+try: FACTS_ = json.load(open(os.path.join(rnd, "facts.json"), encoding="utf-8"))
+except (OSError, ValueError): FACTS_ = {}
+try: LENGTH = float(FACTS_.get("length_seconds") or 0)
+except (TypeError, ValueError): LENGTH = 0
+SHOTS_ = [s_ for s_ in FACTS_.get("shots") or [] if isinstance(s_, dict) and "t0" in s_ and "t1" in s_]
+# House rules that name words in quotes ('says "him" ... hears "them"'): a finding that names the same words is that
+# rule's subject. Rules without quoted words cannot be matched by a program; those rest on the reviewer's own mark.
+try: RULE_WORDS = [w_ for w_ in (set(x_.lower() for x_ in re.findall(r'"([^"]{1,40})"', ln_)) for ln_ in open(os.path.join(rnd, "house_rules.md"), encoding="utf-8")) if len(w_) >= 2]
+except OSError: RULE_WORDS = []
+
+
+def settled(f):
+    if str(f.get("house_rule", "")).strip().lower() not in ("", "false", "no", "0", "none", "null"): return True
+    what = str(f.get("what", "")).lower()
+    if re.search(r"\bhouse[ _-]?rules?\b", what): return True
+    return any(all(re.search(r"\b%s\b" % re.escape(w_), what) for w_ in ws) for ws in RULE_WORDS)
+
+
+def place(f):
+    """where a fix lands: the shot for a shot fix (two reviewers may point at different seconds of one shot), else the second"""
+    t_ = f["action"].get("t", f["t0"]) if isinstance(f["action"].get("t", f["t0"]), (int, float)) else f["t0"]
+    if f["action"]["type"] in ("shot_size", "shot_camera"):
+        return next((("shot", s_.get("n")) for s_ in SHOTS_ if s_["t0"] <= t_ < s_["t1"]), ("t", t_))
+    return ("t", f["t0"])
+
+
+def near(f, g):
+    pf, pg = place(f), place(g)
+    return pf == pg if "shot" in (pf[0], pg[0]) else abs(pf[1] - pg[1]) < 1.5
+
+
+def same_fix(x, y):
+    """True: the two actions ask for the same thing. False: for different things at the same place. None: not about the same thing at all."""
+    t = x["type"]
+    if t in ("look_tweak", "cam2_tweak"):
+        if str(x.get("slider")).lower() != str(y.get("slider")).lower(): return None
+        try: return abs(float(x.get("value")) - float(y.get("value"))) <= 5
+        except (TypeError, ValueError): return str(x.get("value")) == str(y.get("value"))
+    if t == "shot_size": return str(x.get("size")).lower() == str(y.get("size")).lower()
+    if t == "shot_camera": return str(x.get("camera")) == str(y.get("camera"))
+    if t in ("caption_break", "caption_text"): return " ".join(str(x.get("text")).split()) == " ".join(str(y.get("text")).split()) if t == "caption_text" else str(x.get("text")).strip() == str(y.get("text")).strip()
+    if t == "move_shot_change": return abs((x.get("to") or 0) - (y.get("to") or 0)) < 0.5
+    if t == "gain_span": return ((x.get("db") or 0) > 0) == ((y.get("db") or 0) > 0)
+    return True
 for e in ORDER:
     p = os.path.join(rnd, "findings_%s.json" % e)
     if not os.path.exists(p): continue
@@ -394,20 +460,31 @@ for e in ORDER:
         act = {k: v for k, v in act.items() if v is not None}
         if act.get("type") == "gain_span" and e in ("colorist", "picture-editor"): act = {"type": "none", "was": act}   # gain is sound, not picture
         if act.get("type") not in ACTIONS or any(k not in act for k in ACTIONS[act["type"]] if k != "words"): act = {"type": "none", "was": act}
+        yes_ = lambda v: bool(v) and str(v).strip().lower() not in ("false", "no", "0", "none", "null")
         all_f.append({"by": [e], "severity": f["severity"], "t0": t0, "t1": t1 if t1 is not None else t0, "what": str(f.get("what", "")),
-                      "evidence": f.get("evidence", ""), "source_limit": bool(f.get("source_limit")) and str(f.get("source_limit")).lower() != "false", "action": act})
+                      "evidence": f.get("evidence", ""), "source_limit": yes_(f.get("source_limit")),
+                      "house_rule": settled(f), "action": act})
 all_f.sort(key=lambda f: f["t0"])
 rank = {"fail": 0, "warn": 1, "note": 2}
-merged = []
-for f in all_f:                                  # two experts on the same moment asking for the same kind of thing are one finding
-    m = next((g for g in merged if g["action"]["type"] == f["action"]["type"] and f["action"]["type"] != "none" and abs(g["t0"] - f["t0"]) < 1.5 and g["by"] != f["by"]), None)
+merged, said_twice = [], 0
+for f in all_f:
+    # The same fix at the same place from two reviewers is one finding. Two DIFFERENT fixes at the same place are a
+    # disagreement: both stay, marked, and neither is applied (until Dec 7 the first one won and the other vanished).
+    if any(g["by"] == f["by"] and g["action"] == f["action"] and g["t0"] == f["t0"] and g["what"] == f["what"] for g in merged): said_twice += 1; continue
+    ty = f["action"]["type"]
+    peers = [g for g in merged if ty != "none" and g["action"]["type"] == ty and not g["house_rule"] and not f["house_rule"] and near(f, g) and same_fix(g["action"], f["action"]) is not None]
+    m = next((g for g in peers if same_fix(g["action"], f["action"]) and f["by"][0] not in g["by"]), None)
     if m:
         m["by"] += f["by"]; m["what"] += "  |  " + f["by"][0] + ": " + f["what"]
         if rank[f["severity"]] < rank[m["severity"]]: m["severity"] = f["severity"]
-    else: merged.append(f)
+        continue
+    for g in peers:
+        if not same_fix(g["action"], f["action"]): g["disagree"] = f["disagree"] = True
+    merged.append(f)
 for f in merged:
     t = f["action"]["type"]
-    f["group"] = "limit" if f["source_limit"] else "person" if t == "none" else "yes" if ACTIONS[t].get("words") else "auto"
+    f["group"] = ("settled" if f["house_rule"] else "limit" if f["source_limit"] else "person" if t == "none" else "disagree" if f.get("disagree")
+                  else "yes" if ACTIONS[t].get("words") else "auto")
 FAILED = sorted(set(invalid) | set(r_["expert"].split(" ")[0] for r_ in globals().get("log", []) if not r_.get("ok")))
 L = ["# Review, round %d" % a.round, "", "Verdicts: " + (", ".join("%s: %s" % kv for kv in verdicts.items()) or "none"), ""]
 if FAILED: L += ["**No usable answer from: %s.** Their part of the review is missing. Run the review again to ask them once more." % ", ".join(FAILED), ""]
@@ -418,19 +495,24 @@ if not verdicts:
              % (", ".join(FAILED) or "none was asked", os.path.join(rnd, "review_log.json")))
 json.dump({"verdicts": verdicts, "findings": merged, "no_answer": FAILED}, open(os.path.join(rnd, "findings.json"), "w", encoding="utf-8"), indent=1)
 for g, title in (("auto", "The editor can fix these itself"), ("yes", "These need your yes (they change the words)"),
-                 ("person", "For a person: no listed fix"), ("limit", "Source limits: camera, room or the read; software cannot fix them")):
+                 ("disagree", "The reviewers disagree: different fixes for the same place. Neither is applied; pick one"),
+                 ("person", "For a person: no listed fix"), ("limit", "The recording itself (camera, room or the read): software cannot fix these"),
+                 ("settled", "Set aside, not acted on: the house rules already settle these")):
     fs = [f for f in merged if f["group"] == g]
+    if g in ("disagree", "settled") and not fs: continue
     L += ["## %s (%d)" % (title, len(fs))] + ["- %s %s [%s, %s%s] %s" % (mmss(f["t0"]), f["severity"].upper(), "+".join(f["by"]), f["action"]["type"],
           "".join(" %s=%s" % (k, str(v).replace("\n", "/")) for k, v in f["action"].items() if k not in ("type", "was")), f["what"]) for f in fs] + [""]
 if invalid: L += ["Not readable as JSON, ignored: " + ", ".join(invalid), ""]
 if outside: L += ["Findings left out because their time is not inside this video: %d (from %s)" % (len(outside), ", ".join(sorted(set(outside)))), ""]; print("REVIEW left out %d finding(s) whose time is not inside the video" % len(outside))
+if said_twice: L += ["Left out because the same reviewer said the same thing twice: %d" % said_twice, ""]
 if dropped: L += ["Findings left out because they had no usable time or severity: %d (from %s)" % (len(dropped), ", ".join(sorted(set(dropped)))), ""]; print("REVIEW left out %d finding(s) with no usable time or severity" % len(dropped))
 open(os.path.join(rnd, "REVIEW.md"), "w", encoding="utf-8").write("\n".join(L))
 n = lambda g: sum(f["group"] == g for f in merged)
 if (a.from_settings or a.decide) and n("yes"):
     subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "review_decide.ps1"), rnd])
-print("REVIEW %d finding(s) from %d reviewer(s): %d the editor can fix, %d need your yes, %d for a person to look at, %d that software cannot fix%s"
-      % (len(merged), len(verdicts), n("auto"), n("yes"), n("person"), n("limit"), ". NO ANSWER from: " + ", ".join(FAILED) if FAILED else ""))
+print("REVIEW %d finding(s) from %d reviewer(s): %d the editor can fix, %d need your yes, %d for a person to look at, %d that software cannot fix%s%s%s"
+      % (len(merged), len(verdicts), n("auto"), n("yes"), n("person"), n("limit"), ", %d where the reviewers disagree" % n("disagree") if n("disagree") else "",
+         ", %d set aside (house rules)" % n("settled") if n("settled") else "", ". NO ANSWER from: " + ", ".join(FAILED) if FAILED else ""))
 print("REVIEW wrote", os.path.join(rnd, "REVIEW.md"))
 if a.from_settings and not a.gui:
     try: subprocess.Popen(["notepad.exe", os.path.join(rnd, "REVIEW.md")])     # Notepad: many PCs have no program set for .md files

@@ -52,11 +52,53 @@ SHOT_FIX = [(float(p.split("=")[0]), p.split("=")[1].strip().lower()) for p in a
 LATE_ADD = {int(p.split("=")[0]): float(p.split("=")[1]) for p in a.late_add.split(",") if "=" in p}
 
 take = os.path.abspath(a.take)
+if not os.path.isfile(take): sys.exit("PLAN I cannot find that take: %s. Drag the take's .mp4 onto Edit Take.bat." % take)
+if not take.lower().endswith((".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm")):
+    sys.exit("PLAN This file is not a video I can read: %s. A take is an .mp4 from the takes folder." % os.path.basename(take))
+for part in (a.cut.split(",") if a.cut else []):
+    m_ = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*", part)
+    if not m_ or float(m_.group(1)) >= float(m_.group(2)):
+        sys.exit('PLAN --cut: "%s" is not a stretch of the take. Give seconds from-to, for example --cut 45.6-51.1 (several: 45.6-51.1,70.2-71.0).' % part.strip())
 base = os.path.splitext(os.path.basename(take))[0]
 out = os.path.abspath(a.out or os.path.join(os.path.dirname(os.path.dirname(take)), "edit"))
 work = os.path.join(out, "_build", base)
 os.makedirs(work, exist_ok=True)
 fresh = lambda p: os.path.exists(p) and os.path.getmtime(p) >= os.path.getmtime(take) and not a.redo
+
+# ---- 0. a plan changed by hand is kept. The READ ME says: edit <take>_edit.json and run again. (Until Dec 7 the next
+# run wrote a new plan over it.) plan_written.json remembers the plan as this program last wrote it and what was asked
+# for; a plan file that differs from that was edited. It is used as it is while the same things are asked for. Ask for
+# something else (another --cut, a pickup, --redo) and a new plan is made, with the edited one put aside, never lost.
+import hashlib, shutil, time
+plan_path = os.path.join(out, base + "_edit.json")
+stamp_path = os.path.join(work, "plan_written.json")
+ASKED = json.dumps([a.script, a.cut, a.start, a.end, a.min, a.max, a.target, a.lead, a.hold, a.slack, a.min_piece, a.no_sync,
+                    a.no_tighten, a.pickup, a.no_pause_cut, a.late_add, a.shot_fix, a.join])
+_sha = lambda p: hashlib.sha1(open(p, "rb").read().replace(b"\r\n", b"\n")).hexdigest()      # an editor that only changes the line ends has changed nothing
+if os.path.isfile(plan_path):
+    try: _st = json.load(open(stamp_path, encoding="utf-8"))
+    except (OSError, ValueError): _st = None
+    _notes = os.path.join(out, base + "_notes.txt")
+    if _st: _edited = _sha(plan_path) != _st.get("sha")
+    else: _edited = os.path.exists(_notes) and os.path.getmtime(plan_path) > os.path.getmtime(_notes) + 5     # plans made before Dec 7: the notes are written right after the plan
+    if _edited:
+        _why = "--redo was given" if a.redo else "the take is newer than the plan" if os.path.getmtime(take) > os.path.getmtime(plan_path) \
+            else "other options were given this time" if _st and _st.get("asked") != ASKED else ""
+        if not _why:
+            try:
+                _pl = json.load(open(plan_path, encoding="utf-8"))
+                for _s in _pl["shots"]:
+                    if not (float(_s["t0"]) < float(_s["t1"])) or _s["size"] not in ("wide", "medium", "close") or len(_s["face"]) != 3: raise ValueError("the shot starting at %s is not right (t0 before t1, size wide / medium / close, face of three numbers)" % _s.get("t0"))
+                float(_pl["start"]); float(_pl["end"])
+            except (ValueError, KeyError, TypeError) as e:
+                sys.exit("PLAN your changes to %s cannot be used: %s. Mend that, or move the file away and run again for a new plan." % (plan_path, str(e) if isinstance(e, ValueError) else "something is missing: %s" % e))
+            print("PLAN keeping the plan you changed by hand: %s (%d shots). For a new plan from scratch, run with --redo." % (plan_path, len(_pl["shots"])), flush=True)
+            for _s in _pl["shots"]:
+                print("  %6.2f-%6.2f  %5.1f s  %-6s  (%s)%s" % (_s["t0"], _s["t1"], _s["t1"] - _s["t0"], _s["size"], _s.get("why", ""), "  CAMERA 2" if _s.get("cam") == 2 else "  PICKUP" if "pick" in _s else ""))
+            sys.exit(0)
+        _aside = os.path.join(out, "%s_edit_by_hand_%s.json" % (base, time.strftime("%Y%m%d_%H%M%S", time.localtime(os.path.getmtime(plan_path)))))
+        shutil.copy2(plan_path, _aside)
+        print("PLAN warning: the plan you changed by hand is not used, because %s. A new plan is made; yours is kept as %s" % (_why, _aside), flush=True)
 
 
 def find_blender():
@@ -64,7 +106,7 @@ def find_blender():
               os.path.join(HERE, "..", "Blender", "blender-5.2.3", "blender.exe")):
         if c and os.path.exists(c):
             return os.path.abspath(c)
-    sys.exit("PLAN Blender not found (set TELEPROMPTER_BLENDER)")
+    sys.exit("PLAN Blender was not found. It should be in the Blender folder beside the TakeEditor folder (or set TELEPROMPTER_BLENDER to blender.exe).")
 
 
 def run(cmd, env=None):
@@ -74,14 +116,25 @@ def run(cmd, env=None):
     return r.stdout
 
 
+def prep_line(o, video):
+    """prep_take.py's "PREP fps width height" line; a file Blender could not read as a video has none"""
+    m = re.search(r"PREP [\d.]+ \d+ \d+", o)
+    if not m: sys.exit("PLAN This file is not a video I can read: %s. A take is an .mp4 from the takes folder." % os.path.basename(video))
+    return m.group(0)
+
+
 # ---- 1. frames and audio
 prep = os.path.join(work, "prep.txt")
 if not fresh(prep):
     print("PLAN reading frames and audio...", flush=True)
     o = run([find_blender(), "-b", "--factory-startup", "-P", os.path.join(HERE, "prep_take.py"), "--", take, work])
-    open(prep, "w").write(re.search(r"PREP .*", o).group(0))
+    open(prep, "w").write(prep_line(o, take))
 fps, take_w, take_h = [float(v) for v in open(prep).read().split()[1:4]]
 frames = sorted(glob.glob(os.path.join(work, "frames", "*.jpg")))
+# (Blender "opens" anything: a text file named .mp4 comes back as one 256x256 frame and a fraction of a second of sound)
+if len(frames) < 2 or not (fps > 0 and take_w > 0 and take_h > 0) or os.path.getsize(os.path.join(work, "audio16k.wav")) < 16000:
+    os.replace(prep, prep + ".bad")
+    sys.exit("PLAN This file is not a video I can read: %s. A take is an .mp4 from the takes folder." % os.path.basename(take))
 
 # ---- 2. face track
 face_json = os.path.join(work, "face.json")
@@ -110,7 +163,8 @@ def picture_area(frames, full_w):
 
 picture, k = picture_area(frames, take_w)
 k_small = k
-print("PLAN picture area x %d-%d, y %d-%d of %dx%d" % (picture[0], picture[2], picture[1], picture[3], take_w, take_h))
+print("PLAN the camera's picture fills %.0f%% of the frame%s" % (100.0 * (picture[2] - picture[0]) * (picture[3] - picture[1]) / max(1.0, take_w * take_h),
+      " (black bars left out)" if (picture[2] - picture[0]) * (picture[3] - picture[1]) < 0.97 * take_w * take_h else ""))
 
 
 # ---- 2a. a hand at his face (rubbing his nose, chin on his fist). A shot must not begin on one (review, Dec 5).
@@ -140,7 +194,7 @@ if fresh(hand_cache): HANDS = json.load(open(hand_cache))
 else:
     HANDS = hands_at_face(); json.dump(HANDS, open(hand_cache, "w"))
 hand_at = lambda t: any(t - 0.3 <= h <= t + 1.2 for h in HANDS)
-print("PLAN a hand at his face in %d of the frames looked at" % len(HANDS))
+print("PLAN a hand at your face in %d of the frames looked at" % len(HANDS))
 
 # ---- 2b. the second camera, if this take has one
 cam2 = None
@@ -153,7 +207,7 @@ if os.path.exists(cam2_file):
     if not fresh2(prep2):
         print("PLAN reading the second camera...", flush=True)
         o = run([find_blender(), "-b", "--factory-startup", "-P", os.path.join(HERE, "prep_take.py"), "--", cam2_file, work2])
-        open(prep2, "w").write(re.search(r"PREP .*", o).group(0))
+        open(prep2, "w").write(prep_line(o, cam2_file))
     fps2, w2, h2 = [float(v) for v in open(prep2).read().split()[1:4]]
     frames2 = sorted(glob.glob(os.path.join(work2, "frames", "*.jpg")))
     face2_json = os.path.join(work2, "face.json")
@@ -178,8 +232,8 @@ if os.path.exists(cam2_file):
     if peak < 0.2:
         print("PLAN warning: the two cameras' sound does not match well (%.2f); assuming they started together" % peak)
         lag = 0.0
-    print("PLAN second camera %dx%d, started %.0f ms %s the main one (sound match %.2f), face in %d of %d frames" % (
-        w2, h2, abs(lag) * 1000, "after" if lag >= 0 else "before", peak, len(faces2), len(frames2)))
+    print("PLAN the second camera started %.2f seconds %s the main one; their sound lines up %s. Your face is found in %d of its %d frames looked at" % (
+        abs(lag), "after" if lag >= 0 else "before", "well" if peak >= 0.5 else "fairly well" if peak >= 0.2 else "poorly", len(faces2), len(frames2)))
     spans, guessed = [], False
     info = os.path.splitext(cam2_file)[0] + ".json"
     if os.path.exists(info):
@@ -235,7 +289,7 @@ if os.path.exists(cam2_file):
     if sa is not None and sb is not None and sb.min() > 8:
         match = [round(float(min(1.6, max(0.6, v))), 3) for v in sa / sb]
         gain = [round(float(min(2.4, max(0.5, v))), 3) for v in la / lb]
-        print("PLAN second camera matched to the main one before the look: red x%.2f, green x%.2f, blue x%.2f (linear light)" % tuple(gain))
+        print("PLAN the second camera's colour was matched to the main camera (red x%.2f, green x%.2f, blue x%.2f)" % tuple(gain))
     sat = 1.0
     c1, c2 = colourful(frames, faces, fps, 0.0, False, [1, 1, 1]), colourful(frames2, faces2, fps2, lag, bool(spans), gain)
     if c1 and c2 and c2 > 0.05:
@@ -329,7 +383,7 @@ for spec in a.pickup:
     if not freshp(os.path.join(wkp, "prep.txt")):
         print("PLAN reading the pickup %s..." % os.path.basename(pfile), flush=True)
         o = run([find_blender(), "-b", "--factory-startup", "-P", os.path.join(HERE, "prep_take.py"), "--", pfile, wkp])
-        open(os.path.join(wkp, "prep.txt"), "w").write(re.search(r"PREP .*", o).group(0))
+        open(os.path.join(wkp, "prep.txt"), "w").write(prep_line(o, pfile))
     fpsp, wp, hp = [float(v) for v in open(os.path.join(wkp, "prep.txt")).read().split()[1:4]]
     framesp = sorted(glob.glob(os.path.join(wkp, "frames", "*.jpg")))
     if not freshp(os.path.join(wkp, "face.json")):
@@ -377,9 +431,11 @@ for spec in a.pickup:
         if jb + 1 < len(pw): p1p = min(p1p, max(pw[jb + 1]["t0"] - 0.08, v1 + 0.05))
     p0p, p1p = round(max(0.0, p0p), 2), round(min(lenp, p1p), 2)
     if p1p - p0p < 0.3: sys.exit("PLAN pickup %.2f-%.2f: the stretch found in the pickup is too short (%.2f-%.2f)" % (t0p, t1p, p0p, p1p))
+    clipped_ = []                         # the check says it too (qa_edit.py): a join inside a word leaves a piece of the old word
     for t_, nm in ((t0p, "starts"), (t1p, "ends")):
         if not any(q0 - 0.05 <= t_ <= q1 + 0.05 for q0, q1 in pauses):
-            print("PLAN warning: the pickup %s at %.2f s, where the take's voice is not silent: the join may clip a word" % (nm, t_))
+            clipped_.append([nm, t_])
+            print("PLAN warning: the pickup %s at %.2f s of the take, in the middle of a word (the voice is not silent there): a piece of the old word may be heard. Move that end into a pause" % (nm, t_))
     amap = [[round(x["t0"], 3), round(y["t0"], 3)] for x, y, _ in pairs if t0p < x["t0"] < t1p and p0p < y["t0"] < p1p]
     amap = [q for n, q in enumerate(amap) if n == 0 or (q[0] > amap[n - 1][0] and q[1] > amap[n - 1][1])]
     inside = [f for f in facesp if p0p <= (f["f"] - 1) / fpsp <= p1p] or \
@@ -390,7 +446,7 @@ for spec in a.pickup:
     else: face_p = [round((picturep[0] + picturep[2]) / 2), round(picturep[1] + (picturep[3] - picturep[1]) * 0.42), round((picturep[3] - picturep[1]) * 0.3)]
     if abs(fpsp - fps) > 0.01: print("PLAN warning: the pickup is %g frames a second, the take %g: its picture may drift" % (fpsp, fps))
     pickups.append({"file": pfile, "t0": t0p, "t1": t1p, "p0": p0p, "p1": p1p, "fps": fpsp, "size": [int(wp), int(hp)], "picture": picturep,
-                    "picture_late": 0.0, "map": amap, "face": face_p, "words": "%d of %d" % (len(pairs), len(tw)),
+                    "picture_late": 0.0, "map": amap, "face": face_p, "words": "%d of %d" % (len(pairs), len(tw)), "in_word": clipped_,
                     "_work": wkp, "_faces": facesp, "_k": kp, "_pw": pw_all, "_fresh": freshp})
     cuts.append([t0p, t1p, "pickup"])
     print('PLAN pickup: take %.2f-%.2f (%.2f s, "%s") <- %s %.2f-%.2f (%.2f s, %d of %d words matched)' % (
@@ -528,7 +584,7 @@ for p_, s in zip(shots, shots[1:]):        # a cut the shot is carried through: 
     if c and s["cam"] == p_["cam"] and "pick" not in s and "pick" not in p_ and any(c[0] - 0.3 <= t <= c[1] + 0.3 for t in JOIN):
         mv = moved(c[0], c[1], s["cam"])
         if mv > 0.02:
-            s["join_refused"] = round(mv, 3); print("PLAN the shot is not carried through the cut at %.2f: he moves during that pause (%.0f%% of the picture changes)" % (c[0], mv * 100))
+            s["join_refused"] = round(mv, 3); print("PLAN the shot is not carried through the cut at %.2f: you move during that pause (%.0f%% of the picture changes)" % (c[0], mv * 100))
             continue
         s["join"] = True; s["why"] += ", same shot through the cut"
 
@@ -655,10 +711,11 @@ plan = {"take": take, "fps": fps, "size": [int(take_w), int(take_h)], "picture":
         "cuts": [[c[0], c[1]] for c in cuts], "cut_why": [c[2] for c in cuts], "srt": srt, "srt_start": wd["start"], "words": words_json, "shots": shots}
 if cam2: plan["cam2"] = cam2
 if pickups: plan["pickups"] = [{k_: v for k_, v in pk.items() if not k_.startswith("_")} for pk in pickups]
-plan_path = os.path.join(out, base + "_edit.json")
 with open(plan_path, "w", encoding="utf-8") as f:
     f.write("{\n" + ",\n".join(' "%s": %s' % (k_, json.dumps(v)) for k_, v in plan.items() if k_ != "shots"))
     f.write(',\n "shots": [\n' + ",\n".join("  " + json.dumps(s) for s in shots) + "\n ]\n}\n")
+with open(stamp_path + ".new", "w", encoding="utf-8") as f: json.dump({"sha": _sha(plan_path), "asked": ASKED}, f)
+os.replace(stamp_path + ".new", stamp_path)      # a new file, not written in place: _build files of an earlier round are hard links (agent_edit.py)
 removed = sum(c[1] - c[0] for c in cuts)
 added = sum(pk["p1"] - pk["p0"] for pk in pickups)
 print("PLAN %d shots, %.1f s (%.2f to %.2f%s)" % (len(shots), end - start - removed + added, start, end,
@@ -670,7 +727,7 @@ if cam2:
           else "PLAN second camera recorded, but no stretch uses it (mark lines with {camera 2}, or lean toward it)")
 
 # ---- 5. notes for the copy editor: what was cut, and where the words differ from the script (nothing here is cut
-# automatically: a slip is Scott's call, with --cut)
+# automatically: a slip is the owner's call, with --cut)
 norm = lambda w: re.sub(r"[^a-z0-9']", "", w.lower().replace("\u2019", "'"))
 notes = ["NOTES for %s" % base, ""]
 if wd.get("not_said"):

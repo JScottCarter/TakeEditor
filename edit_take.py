@@ -156,7 +156,7 @@ ap.add_argument("--picture", help="the picture to cut (e.g. the graded take); th
 ap.add_argument("--picture2", help="the second camera's picture (e.g. graded); default: the plan's cam2 file as recorded")
 ap.add_argument("--pick-picture", action="append", default=[], help="the plan's pickups' pictures, in order (e.g. graded); default: each pickup's file as recorded")
 ap.add_argument("--voice", help="a finished voice track to use instead of the one made here (fixed in another program from "
-                "handoff\<name>_voice_raw.wav or _mastered.wav): same length as the edit, used as it is")
+                "handoff\\<name>_voice_raw.wav or _mastered.wav): same length as the edit, used as it is")
 ap.add_argument("--fixes", help="a JSON file from the review loop, all in take seconds: {\"gain\": [[t0, t1, dB]], \"captions\": [{\"t\": .., \"lines\": [..]} or {\"t\": .., \"t0\": .., \"t1\": ..}]}")
 ap.add_argument("--pick-gain", default="", help="1=+1.5,2=-2: dB added to a pickup's matched level (the fix loop: the level step the check measured)")
 ap.add_argument("--fade", type=float, default=0.08, help="audio fade at each cut, seconds")
@@ -334,7 +334,7 @@ if a.voice:
     given = mixdown(os.path.abspath(a.voice), os.path.join(build, "_given_voice.wav"), FS, mono=True)
     os.remove(os.path.join(build, "_given_voice.wav"))
     if abs(len(given) - len(y)) > 0.15 * FS:
-        sys.exit("EDIT --voice is %.2f s long, the edit is %.2f s: it must be the same cut (start from handoff\%s_voice_raw.wav)" % (len(given) / FS, len(y) / FS, name))
+        sys.exit("EDIT --voice is %.2f s long, the edit is %.2f s: it must be the same cut (start from handoff\\%s_voice_raw.wav)" % (len(given) / FS, len(y) / FS, name))
     voice = os.path.abspath(a.voice)
     print("EDIT sound: using the voice track given (%s), as it is" % os.path.basename(voice))
 print("EDIT audio %.1f s, loudness %.1f -> %.1f LUFS, peak %.1f dBFS" % (len(y) / FS, before, after, 20 * np.log10(np.abs(y).max())))

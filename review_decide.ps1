@@ -5,7 +5,7 @@ param([Parameter(Mandatory = $true)][string]$Round)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $file = Join-Path $Round "findings.json"
-if (-not (Test-Path $file)) { Write-Host "DECIDE no findings.json in $Round (run review_run.py first)"; exit 1 }
+if (-not (Test-Path $file)) { Write-Host "DECIDE there are no review answers in this folder yet: $Round. Run the review first (Review Edit.bat)."; exit 1 }
 $all = (Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json).findings
 $items = @($all | Where-Object { $_.group -eq "yes" })
 if ($items.Count -eq 0) { Write-Host "DECIDE nothing needs your yes"; exit 0 }
@@ -36,7 +36,8 @@ foreach ($f in $items) {
     $cb.Text = "YES:  " + (Get-Ask $f); $cb.AutoSize = $true; $cb.Font = New-Object Drawing.Font("Segoe UI", 10, [Drawing.FontStyle]::Bold)
     $cb.Checked = ($old[(Get-Key $f)] -eq "yes"); $cb.Tag = $f
     $lb = New-Object Windows.Forms.Label
-    $lb.Text = ("{0}, {1}:  {2}" -f ($f.by -join " + "), $f.severity, $f.what)
+    $sev = @{ fail = "a fault"; warn = "a warning"; note = "a note" }[[string]$f.severity]; if (-not $sev) { $sev = $f.severity }
+    $lb.Text = ("{0}, {1}:  {2}" -f ($f.by -join " + "), $sev, $f.what)
     $lb.MaximumSize = New-Object Drawing.Size(900, 0); $lb.AutoSize = $true; $lb.Margin = New-Object Windows.Forms.Padding(22, 0, 0, 14)
     $panel.Controls.Add($cb); $panel.Controls.Add($lb); $boxes += $cb
 }

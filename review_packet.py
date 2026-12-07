@@ -43,6 +43,7 @@ SCHEMA = {"verdict": "ship | first_pass | no", "summary": "two sentences at most
                         "what": "what is wrong, in one or two plain sentences", "evidence": "the fact or page you saw it in",
                         "cannot_tell": "picture experts only, and only when true: the small sheet is not enough to judge this and the full-size frame at t0 would settle it. The editor then sends that frame and asks you once more",
                         "source_limit": "true when no software fix exists (camera, room, performance)",
+                        "house_rule": "leave this out. Only if you still must mention something the house rules already settle: true, and it is set aside, not acted on",
                         "action": {"type": "one of: " + ", ".join(ACTIONS), "...": "that action's fields"}}]}
 mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
 
@@ -51,11 +52,16 @@ def check(folder):
     bad = 0
     for role, _, _ in ROLES:
         p = os.path.join(folder, "findings_%s.json" % role)
-        if not os.path.exists(p): print("CHECK %-15s no findings file yet" % role); continue
+        if not os.path.exists(p): print("CHECK %-15s no answer from this reviewer in this folder yet (run the review first: Review Edit.bat)" % role); continue
         try:
             raw = open(p, encoding="utf-8-sig").read()
-            m = re.search(r"\{.*\}", raw, re.S)                    # a chat app may wrap the JSON in words or a code fence
-            d = json.loads(m.group(0)); errs = []
+            dec, i, d = json.JSONDecoder(), raw.find("{"), None    # a chat app may wrap the JSON in words or a code fence
+            while i >= 0 and d is None:
+                try: d = dec.raw_decode(raw, i)[0]; d = d if isinstance(d, dict) else None
+                except ValueError: pass
+                i = raw.find("{", i + 1)
+            if d is None: raise ValueError("no JSON object in the file")
+            errs = []
             if d.get("verdict") not in ("ship", "first_pass", "no"): errs.append("verdict must be ship, first_pass or no")
             for n, f in enumerate(d.get("findings", [])):
                 if f.get("severity") not in ("fail", "warn", "note"): errs.append("finding %d: severity" % (n + 1))
@@ -79,7 +85,9 @@ ap.add_argument("--second-look", help="a JSON file {changes: [text], around_take
                 "the stretches around those changes, no pictures, and tells the reviewer what was changed and what is already settled")
 a = ap.parse_args()
 if a.second_look and not os.path.exists(a.second_look): sys.exit("PACKET the --second-look file is not there: %s" % a.second_look)
-SL = json.load(open(a.second_look, encoding="utf-8")) if a.second_look else None
+try: SL = json.load(open(a.second_look, encoding="utf-8-sig")) if a.second_look else None
+except (OSError, ValueError) as e_: sys.exit("PACKET the --second-look file cannot be read as JSON (%s): %s" % (str(e_)[:80], a.second_look))
+if SL is not None and not isinstance(SL, dict): sys.exit("PACKET the --second-look file must hold one JSON object {changes, around_take, already_raised}: %s" % a.second_look)
 edit = os.path.abspath(a.edit)
 # The packet is about ONE finished video. It is found by the video itself (not by a check file, which can be old or
 # another take's), and the check is run again whenever it is missing or older than the video (Dec 7).
@@ -259,6 +267,7 @@ for role, fname, tier in ROLES:
             "Rules for it:\n- Times are seconds in the finished video.\n- One finding per fault. No praise. Nothing the house rules settle.\n"
             "- action.type must be one of the editor's actions, with its fields:\n%s\n- Use \"none\" when no listed action fixes it, and say what would in \"what\".\n"
             "- Mark source_limit true when the camera, the room or the read is the cause and software cannot fix it.\n"
+            "- A finding the house rules settle is set aside and wastes the owner's time: leave it out.\n"
             "- Save your reply as findings_%s.json in this folder.\n") % (
                 role_text(fname), " and still frames" if tier == "pictures" and pages else " only", "\n".join("- " + h for h in has),
                 "" if not SL else "\n\n## This is a second look\nThe video was reviewed once and the editor then made the fixes listed in facts.json under second_look.changes. "
@@ -270,7 +279,7 @@ for role, fname, tier in ROLES:
     open(os.path.join(out, "PASTE_%s.md" % role), "w", encoding="utf-8").write(paste)
     n_img = len(pages) if tier == "pictures" else 0
     total_chars += len(paste); total_imgs += n_img
-    print("PACKET %-15s %6d characters%s  (about %d tokens)" % (role, len(paste), ", %d pictures" % n_img if n_img else "", len(paste) // 4 + n_img * int(a.sheet_width * a.sheet_width * 0.9 / 750)))
-print("PACKET all six: about %d tokens in. Text-only experts alone: about %d." % (
+    print("PACKET for the %s: about %d pages of text%s  (%d characters, about %d tokens)" % (role, max(1, round(len(paste) / 3000.0)), " and %d pictures" % n_img if n_img else "", len(paste), len(paste) // 4 + n_img * int(a.sheet_width * a.sheet_width * 0.9 / 750)))
+print("PACKET all six reviewers together: about %d tokens of reading. The three that read text only: about %d." % (
     total_chars // 4 + total_imgs * int(a.sheet_width * a.sheet_width * 0.9 / 750), sum(len(open(os.path.join(out, "PASTE_%s.md" % r), encoding="utf-8").read()) for r, _, t in ROLES if t == "text") // 4))
 print("PACKET wrote", out)

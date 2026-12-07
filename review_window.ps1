@@ -59,7 +59,7 @@ $row.AutoSize = $true; $row.Dock = "Fill"; $row.Margin = New-Object Windows.Form
 $send = New-Button "Send"; $nosend = New-Button "Don't send"; $stop = New-Button "Stop"; $notes = New-Button "Open the notes"; $folder = New-Button "Open the review folder"; $close = New-Button "Close"
 $send.BackColor = [Drawing.Color]::FromArgb(7, 94, 92); $send.ForeColor = [Drawing.Color]::White; $send.FlatStyle = "Flat"
 $row.Controls.AddRange(@($send, $nosend, $notes, $folder, $stop, $close))
-$detailsLabel = New-Text "Details (every line the editor printed):" 9 $false $dim
+$detailsLabel = New-Text "What the editor did, step by step (for troubleshooting):" 9 $false $dim
 $details = New-Object Windows.Forms.TextBox
 $details.Multiline = $true; $details.ReadOnly = $true; $details.ScrollBars = "Both"; $details.WordWrap = $false; $details.Dock = "Fill"
 $details.MinimumSize = New-Object Drawing.Size(0, [int](110 * $k))
@@ -89,6 +89,12 @@ function Save-Shot($tag) {
 }
 
 $proc = $null
+# One window per edit and take: a second click on "Review this edit" must not start a second review beside the first.
+$md5 = [Security.Cryptography.MD5]::Create()
+$mName = "TakeEditorReview_" + [BitConverter]::ToString($md5.ComputeHash([Text.Encoding]::UTF8.GetBytes(($Edit + "|" + $Take).ToLower()))).Replace("-", "")
+$isFirst = $false
+$mutex = New-Object Threading.Mutex($true, $mName, [ref]$isFirst)
+if (-not $isFirst) { if ($Test) { Write-Host "REVIEW WINDOW already open for this edit" }; exit 0 }
 if (-not $py) { Set-Status "The editor's Python was not found (looked for ..\Blender\tts\.venv beside the editor). Nothing was run." $coral; $close.Visible = $true; $S.done = $true }
 else {
     $takeArg = ""; if ($Take) { $takeArg = ' --take "' + ($Take -replace '"', "") + '"' }
@@ -108,16 +114,17 @@ function Send-Answer($a) {
     if ($a -eq "y") { $stop.Visible = $true; Set-Step 3; $S.t0 = Get-Date; Set-Status "Sent. Your AI is reading. This usually takes two to five minutes." $ink }
 }
 function Read-Line($ln) {
-    if ($ln -like "REVIEW could not make the packet*" -and $S.last -like "PACKET *") { return }     # the PACKET line before it says why
+    if ($ln -like "REVIEW the measurements for the reviewers could not be put together*" -and $S.last -like "PACKET *") { return }     # the PACKET line before it says why
     $S.last = $ln
     if ($ln -like "PACKET *checking the video first*") { Set-Step 1; $S.t0 = Get-Date; Set-Status "Step 1: checking the finished video on this PC. A few minutes. Nothing is being sent." $ink }
     elseif ($ln -like "PACKET wrote*") { Set-Status "Measurements are ready. Working out what would be sent..." $ink }
-    elseif ($ln -match "^REVIEW will send to (.+?): (\d+) expert\(s\), (.+?), about (\d+) tokens") {
+    elseif ($ln -match "^REVIEW will send to (.+?): (\d+) reviewer\(s\), (.+?), about (\d+) words of reading in all \(your AI plan or bill counts that as about (\d+) tokens\)") {
         $pics = "Text only, no pictures."; if ($Matches[3] -ne "text only") { $pics = "With small still frames of the video (" + $Matches[3] + ")." }
         $S.sentLines += "Who it would go to:  " + $Matches[1]
-        $S.sentLines += ("How much:  {0} reviewer(s) each read it. {1} About {2:N0} tokens of reading in all, which counts against your AI plan or bill." -f $Matches[2], $pics, [int]$Matches[4])
+        $S.sentLines += ("How much:  {0} reviewer(s) each read it. {1} About {2:N0} words of reading in all at the most. Your AI plan or bill counts that as about {3:N0} tokens." -f $Matches[2], $pics, [int]$Matches[4], [int]$Matches[5])
     }
-    elseif ($ln -like "REVIEW what leaves this PC*" -or $ln -like "REVIEW where it goes*") { $S.sentLines += ($ln.Substring(7).Trim() -replace "^what leaves this PC:", "What leaves this PC: ") }
+    elseif ($ln -like "REVIEW also: *") { $S.sentLines += "Also:  " + (($ln.Substring(13).Trim() -replace " That is counted in the figure above.*$", " These are counted in the figure above.") -replace "^w", "W") }
+    elseif ($ln -like "REVIEW what leaves this PC*" -or $ln -like "REVIEW where it goes*") { $S.sentLines += ($ln.Substring(7).Trim() -replace "^what leaves this PC:", "What leaves this PC: " -replace "^where it goes", "Where it goes") }
     elseif ($ln -eq "REVIEW ASK") {
         $S.asked = $true; Set-Step 2; $sent.Text = ($S.sentLines -join "`r`n"); $sent.Visible = $true
         $stop.Visible = $false; $send.Visible = $true; $nosend.Visible = $true; $form.AcceptButton = $null

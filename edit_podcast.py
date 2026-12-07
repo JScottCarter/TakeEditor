@@ -1,4 +1,4 @@
-"""Join teleprompter takes (or segments of them) into one podcast audio file. Audio only; no video is rendered.
+r"""Join teleprompter takes (or segments of them) into one podcast audio file. Audio only; no video is rendered.
 
 blender.exe -b --factory-startup -P edit_podcast.py -- --seg <take1.mp4> --seg "<take2.mp4>@3.5-140.2" [...]
     [--out <folder>] [--name <base>] [--lufs -16] [--gap 0.6] [--clean] [--profile voice.json] [--target 7-9]

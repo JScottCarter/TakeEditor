@@ -11,7 +11,11 @@ the preview updates. --look-from reads the sliders back out of such a .blend int
 Writes <take>_graded.mp4 (picture graded, sound copied untouched) and <take>_grade.blend next to it.
 --still N renders frame N seconds in as <take>_grade_<N>.jpg; with --compare it is a before | after pair.
 """
-import bpy, os, sys, json, argparse
+import os, sys, json, argparse
+try: import bpy
+except ImportError:
+    sys.exit("grade_take.py runs inside Blender: blender.exe -b --factory-startup -P grade_take.py -- --take <take.mp4> "
+             "[--look <name>]. Add --help after the -- for the options.")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -34,7 +38,7 @@ ap.add_argument("--still", default="", help="seconds, comma separated")
 ap.add_argument("--compare", action="store_true", help="stills as before | after")
 ap.add_argument("--no-render", action="store_true")
 ap.add_argument("--serve", action="store_true", help="for the Teleprompter's Look window: read JSON requests on stdin, render stills")
-ap.add_argument("--depth", help="depth frames folder; default %LOCALAPPDATA%/Teleprompter/depth/<take>_depth")
+ap.add_argument("--depth", help="depth frames folder; default %%LOCALAPPDATA%%/Teleprompter/depth/<take>_depth")
 ap.add_argument("--focus", help="focus_track.py's json: the Focus Depth follows his face frame by frame (the look's own value is the fallback)")
 ap.add_argument("--gain", help="r,g,b on linear light BEFORE the look: brings a second camera to the main one (plan_edit.py's cam2 gain)")
 ap.add_argument("--sat", type=float, help="blues x this BEFORE the look (a second camera that records a blue shirt more vivid than the main one)")

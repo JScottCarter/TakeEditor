@@ -2,8 +2,8 @@
 
 blender.exe -b --factory-startup -P prep_take.py -- <take.mp4> <out folder> [--fps 2] [--width 960]
 
-Writes <out>\frames\<frame number>.jpg (every take frame at about --fps a second, --width wide) and
-<out>\audio16k.wav (16 kHz mono, what take_srt.py reads). Prints "PREP <take fps> <take width> <take height>".
+Writes <out>\\frames\\<frame number>.jpg (every take frame at about --fps a second, --width wide) and
+<out>\\audio16k.wav (16 kHz mono, what take_srt.py reads). Prints "PREP <take fps> <take width> <take height>".
 """
 import bpy, os, sys, glob, argparse
 

@@ -25,6 +25,10 @@ ap.add_argument("video"); ap.add_argument("--plan")
 ap.add_argument("--keep", action="store_true", help="keep the frames it pulled (in %%LOCALAPPDATA%%\\TakeEditor\\work)")
 a = ap.parse_args()
 video = os.path.abspath(a.video)
+if not os.path.isfile(video): sys.exit("QA I cannot find that video: %s. Give the finished video, <take>_16x9.mp4 or <take>_9x16.mp4 in the edit folder." % video)
+if not video.lower().endswith((".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm")):
+    sys.exit("QA This file is not a video I can read: %s. Give the finished video, <take>_16x9.mp4 or <take>_9x16.mp4 in the edit folder." % os.path.basename(video))
+if a.plan and not os.path.isfile(a.plan): sys.exit("QA I cannot find the plan %s. It is <take>_edit.json in the edit folder; leave --plan out to check the video without one." % os.path.abspath(a.plan))
 name = os.path.splitext(os.path.basename(video))[0]
 folder = os.path.dirname(video)
 # The few hundred frames the check pulls and removes again stay out of the edit folder: in a synced folder (OneDrive)
@@ -33,11 +37,13 @@ import hashlib, tempfile
 work = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "TakeEditor", "work",
                     "qa_%s_%s" % (name[:60], hashlib.sha1(folder.lower().encode("utf-8")).hexdigest()[:8]))
 os.makedirs(work, exist_ok=True)
-for f in glob.glob(os.path.join(work, "*.jpg")): os.remove(f)          # our own frames from the last check
+# our own working files from the last check. All of them: a face list or lip-sync figure left by an earlier check
+# was read again when this run's step failed, and the old video's numbers went out under the new video's name.
+for f in glob.glob(os.path.join(work, "*.jpg")) + glob.glob(os.path.join(work, "*.json")) + glob.glob(os.path.join(work, "*.wav")): os.remove(f)
 
 blender = next((c for c in (os.environ.get("TELEPROMPTER_BLENDER", ""),
                             os.path.join(HERE, "..", "Blender", "blender-5.2.3", "blender.exe")) if c and os.path.exists(c)), None)
-if not blender: sys.exit("QA Blender not found (set TELEPROMPTER_BLENDER)")
+if not blender: sys.exit("QA Blender was not found. It should be in the Blender folder beside the TakeEditor folder (or set TELEPROMPTER_BLENDER to blender.exe).")
 
 results = []                       # (level, text)
 Q = {}                             # the numbers behind the lines, for the fix loop (agent_edit.py): <video>_QA.json
@@ -45,7 +51,8 @@ def say(level, text): results.append((level, text))
 mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
 
 # ---- the shots, in the video's own time
-plan = json.load(open(a.plan, encoding="utf-8")) if a.plan and os.path.exists(a.plan) else None
+try: plan = json.load(open(a.plan, encoding="utf-8")) if a.plan else None
+except ValueError as e: sys.exit("QA the plan %s cannot be read (%s). Mend it, or leave --plan out." % (a.plan, e))
 shots = []                         # (t0, t1, cam, size) in edit seconds
 soft = []                          # per shot: it carries on from the shot before through a cut (no change of picture)
 picks = []                         # per shot: the pickup it shows (index), or None
@@ -79,7 +86,7 @@ if plan:
 grab = os.path.join(work, "_grab.py")
 open(grab, "w").write(r'''
 import bpy, sys, json
-src, out, times = sys.argv[sys.argv.index("--") + 1:]
+src, out, times, fit = sys.argv[sys.argv.index("--") + 1:]
 times = json.loads(times)
 sc = bpy.context.scene; sed = sc.sequence_editor_create()
 clip = bpy.data.movieclips.load(src); fps = clip.fps or 30.0; w, h = clip.size; bpy.data.movieclips.remove(clip)
@@ -93,28 +100,32 @@ sc.frame_start, sc.frame_end = 1, n
 sc.view_settings.view_transform = "Standard"
 bpy.ops.sound.mixdown(filepath=out + "/sound.wav", container="WAV", codec="PCM", format="S16", mixrate=48000, channels="STEREO")
 sc.render.image_settings.media_type = "IMAGE"; sc.render.image_settings.file_format = "JPEG"; sc.render.image_settings.quality = 92
+if fit == "1": times = [t for t in times if t < n / fps - 1.0] or [n / fps / 2]     # no plan: only the times inside the video
 for k, t in enumerate(times):
     sc.frame_set(max(1, min(n, int(round(t * fps)) + 1))); sc.render.filepath = "%s/%04d.jpg" % (out, k + 1); bpy.ops.render.render(write_still=True)
-print("QAINFO %g %d %d %d" % (fps, w, h, n))
+print("QAINFO %g %d %d %d %d" % (fps, w, h, n, len(times)))
 ''')
-if not shots:                      # no plan: a frame every 10 s
-    probe_len = 600.0
-    mids = [5 + 10 * k for k in range(60)]
+if not shots:                      # no plan: a frame every 10 s, as far as the video goes (the grab leaves out the rest)
+    mids = [5 + 10 * k for k in range(360)]
     pairs = []
 else:
     mids = [(t0 + t1) / 2 for t0, t1, _, _ in shots]
     pairs = [(shots[i][1] - 0.10, shots[i + 1][0] + 0.10) for i in range(len(shots) - 1)]
 times = mids + [t for p in pairs for t in p]
-r = subprocess.run([blender, "-b", "--factory-startup", "-P", grab, "--", video, work, json.dumps([round(t, 3) for t in times])],
+r = subprocess.run([blender, "-b", "--factory-startup", "-P", grab, "--", video, work, json.dumps([round(t, 3) for t in times]), "0" if shots else "1"],
                    capture_output=True, text=True, encoding="utf-8", errors="replace")
-m = re.search(r"QAINFO (\S+) (\d+) (\d+) (\d+)", r.stdout or "")
-if not m: sys.exit("QA could not read the video:\n" + (r.stdout or "")[-800:] + (r.stderr or "")[-400:])
+m = re.search(r"QAINFO ([\d.]+) (\d+) (\d+) (\d+) (\d+)", r.stdout or "")
+if not m or not float(m.group(1)) > 0 or int(m.group(2)) < 16 or int(m.group(4)) < 2 or not os.path.exists(os.path.join(work, "sound.wav")):
+    why = [l.strip() for l in ((r.stdout or "") + (r.stderr or "")).splitlines() if "Error" in l]
+    sys.exit("QA I cannot open this video: %s%s" % (video, " (%s)" % why[-1][:200] if why else ""))
 fps, VW, VH, nframes = float(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
 length = nframes / fps
+if not shots: mids = mids[:int(m.group(5))]; times = mids
 fj = os.path.join(work, "face.json")
-subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "track_face.ps1"), work, fj],
-               capture_output=True, text=True)
-faces = {f["f"]: f for f in json.load(open(fj, encoding="utf-8-sig"))} if os.path.exists(fj) else {}
+rf = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "track_face.ps1"), work, fj],
+                    capture_output=True, text=True)
+if not os.path.exists(fj): sys.exit("QA the face finder did not run, so the video was not checked: %s" % ((rf.stderr or rf.stdout or "no reason given").strip().splitlines() or ["no reason given"])[-1][:300])
+faces = {f["f"]: f for f in json.load(open(fj, encoding="utf-8-sig"))}
 
 
 def look_at(k):
@@ -179,7 +190,8 @@ if plan and shots:
     for l in plan.get("sync", []): say("INFO", "as recorded, " + l)
 
 # ---- picture
-say("INFO", "%s  %dx%d, %s long, %d shots" % (os.path.basename(video), VW, VH, mmss(length), len(shots) or 0))
+say("INFO", "%s  %dx%d, %s long, %s" % (os.path.basename(video), VW, VH, mmss(length), "%d shots" % len(shots) if shots else
+    "checked without a plan: a frame every 10 s is looked at; shots, cuts and lip sync are not checked (give --plan <take>_edit.json for those)"))
 vertical = VH > VW
 if shots:
     lens = [t1 - t0 for t0, t1, _, _ in shots]
@@ -210,7 +222,7 @@ if shots and len(shots) == len(M):
 missing = [i for i, d in enumerate(M) if not d["face"]]
 for i in missing: bad.add(i)
 say("FAIL" if len(missing) > max(1, len(M) // 10) else "WARN" if missing else "PASS",
-    "a face in every shot" if not missing else "no face found in the middle of %d shot(s): %s" % (len(missing), ", ".join(mmss(mids[i]) for i in missing[:12])))
+    ("a face in every shot" if shots else "a face in every frame looked at") if not missing else "no face found in the middle of %d shot(s): %s" % (len(missing), ", ".join(mmss(mids[i]) for i in missing[:12])))
 seen = [(i, d) for i, d in enumerate(M) if d.get("skin") is not None]
 if seen:
     sk = np.array([d["skin"] for _, d in seen])
@@ -259,10 +271,16 @@ for pi_, e0_, e1_ in joins:
         pi_ + 1, mmss(e0_), d["skin"], b0, d["rb"], r0, d["sharp"], s0_))
 cr = np.array([d["crushed"] for d in M])
 say("FAIL" if np.median(cr) > 0.35 else "WARN" if np.median(cr) > 0.25 else "PASS",
-    "%.0f%% of the picture is crushed to black (over 35%% fails; shadows should be deep, not empty)" % (100 * np.median(cr)))
+    "%.0f%% of the picture is pure black with no detail (more than 35%% is too dark)" % (100 * np.median(cr)))
 turned = [i for i, (b, f) in enumerate(P) if not b["face"] or not f["face"]]
-say("FAIL" if turned else "PASS", "every cut has a face on both sides" if not turned
-    else "a cut lands on a turned or hidden face at " + ", ".join(mmss(pairs[i][1]) for i in turned[:12]))
+if shots:
+    say("FAIL" if turned else "PASS", "every cut has a face on both sides" if not turned
+        else "a cut lands on a turned or hidden face at " + ", ".join(mmss(pairs[i][1]) for i in turned[:12]))
+# a pickup that starts or ends in the middle of a word (plan_edit.py found the take's voice not silent there): a piece
+# of the old word is left in the sound. The plan only said so on the console and this check passed it (Dec 7).
+for pi_, pk_ in enumerate(plan.get("pickups", []) if plan else []):
+    for nm_, t_ in pk_.get("in_word", []):
+        say("WARN", "pickup %d %s at %.2f s of the take, in the middle of a word: a piece of the old word may be heard there. Listen to that join; to mend it, move that end of the pickup into a pause" % (pi_ + 1, nm_, t_))
 
 # ---- sound
 w = wave.open(os.path.join(work, "sound.wav")); xs = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float64) / 32768.0
@@ -285,8 +303,8 @@ if len(x) > FS:
     rel = -0.691 + 10 * np.log10(z1.mean()) - 10
     lufs = float(-0.691 + 10 * np.log10(z1[(-0.691 + 10 * np.log10(z1 + 1e-12)) > rel].mean()))
     peak = 20 * np.log10(np.abs(xs).max() + 1e-9); clipped = int((np.abs(xs) > 0.999).sum())
-    say("FAIL" if abs(lufs + 14) > 1.0 else "PASS", "loudness %.1f LUFS (target -14), peak %.1f dBFS" % (lufs, peak))
-    say("FAIL" if clipped > 20 else "PASS", "no clipped sound" if clipped <= 20 else "%d clipped samples in the sound" % clipped)
+    say("FAIL" if abs(lufs + 14) > 1.0 else "PASS", "loudness %.1f LUFS (should be -14, the level YouTube expects); the loudest moment is %.1f dB below the limit" % (lufs, -peak))
+    say("FAIL" if clipped > 20 else "PASS", "the sound never hits the limit (no distortion from loudness)" if clipped <= 20 else "the sound is too loud and distorts: %d samples are at the limit" % clipped)
     seg = [l[i:i + 300] for i in range(0, len(l) - 300, 300)]                # 30 s stretches
     lv = [np.percentile(s, 80) for s in seg if (s > -50).mean() > 0.3]
     if len(lv) > 1:
@@ -332,10 +350,15 @@ if len(x) > FS:
     mid = x[len(x) // 4:len(x) // 4 + FS * 60]
     if len(mid) > FS * 5:
         sp = np.abs(np.fft.rfft(mid * np.hanning(len(mid)))) ** 2; fq = np.fft.rfftfreq(len(mid), 1 / FS)
-        air = 10 * np.log10(sp[fq > 8000].sum() / sp.sum() + 1e-15)
-        say("WARN" if air < -45 else "PASS", "the voice has nothing above 8 kHz: a phone-quality microphone (Bluetooth earbuds or the webcam's own mic). "
-            "No processing brings that back; the Sony headset on a cable or the laptop's microphone array records more" if air < -45
-            else "the microphone records the full voice (%.0f dB above 8 kHz)" % air)
+        # A microphone that stops at 8 kHz shows as a cliff there: the sound just above it far below the sound just
+        # under it. The old measure (the share of all sound above 8 kHz) moved with the editor's own clean-up, which
+        # adds a little "air": the same take passed with a voice profile and warned without one (Dec 7).
+        dens = lambda f0_, f1_: 10 * np.log10(sp[(fq >= f0_) & (fq < f1_)].sum() / (f1_ - f0_) + 1e-20)
+        cliff = dens(6000, 7500) - dens(8500, 11000)
+        Q["mic_cliff"] = float(cliff)
+        say("WARN" if cliff > 28 else "PASS", "the voice stops at 8 kHz (%.0f dB drop there): a phone-quality microphone (Bluetooth earbuds or the webcam's own mic). "
+            "No processing brings that back; the Sony headset on a cable or the laptop's microphone array records more" % cliff if cliff > 28
+            else "the microphone records the full voice (%.0f dB drop at 8 kHz; over 28 is a phone-quality microphone)" % cliff)
 
 # ---- captions
 srt = os.path.join(folder, name + ".srt")

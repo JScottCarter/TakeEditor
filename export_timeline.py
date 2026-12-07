@@ -25,7 +25,13 @@ ap.add_argument("--raw", action="store_true", help="point at the camera files, n
 a = ap.parse_args()
 edit = os.path.abspath(a.edit)
 cands = glob.glob(os.path.join(edit, "_build", (a.take or "*") + "_" + a.shape + "_segs.json"))
-if len(cands) != 1: sys.exit("EXPORT wanted one %s edit in %s, found %d (give --take)" % (a.shape, edit, len(cands)))
+if not os.path.isdir(edit): sys.exit("EXPORT there is no folder %s. Give the edit folder (the one that holds the finished videos)." % edit)
+if not cands:
+    sys.exit("EXPORT there is no finished %s edit in %s%s. Make the video first (Edit Take.bat, or make_edit.py <take>), then export."
+             % (a.shape, edit, " for the take " + a.take if a.take else ""))
+if len(cands) > 1:
+    sys.exit("EXPORT this folder holds the edits of %d takes: %s. Say which one: add --take <take name>."
+             % (len(cands), ", ".join(sorted(os.path.basename(c)[:-len("_" + a.shape + "_segs.json")] for c in cands))))
 J = json.load(open(cands[0], encoding="utf-8"))
 name = os.path.basename(cands[0])[:-len("_segs.json")]
 if "parts" not in J: sys.exit("EXPORT this edit was built before the hand-off was added: build it again (make_edit.py), then export")

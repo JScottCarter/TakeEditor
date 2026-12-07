@@ -6,7 +6,7 @@
 --wav    16 kHz mono wav of the take (see READ ME: Blender's aud module writes one)
 --start  seconds trimmed off the front in the edit; all times shift by this
 --fix    "script words=spoken words" when the reading differed from the script on purpose or by habit
-Uses Whisper small.en word timestamps (offline, tts\hf-cache). Delivery notes {..} and // are ignored.
+Uses Whisper small.en word timestamps (offline, tts\\hf-cache). Delivery notes {..} and // are ignored.
 """
 import argparse, difflib, re, wave
 import numpy as np

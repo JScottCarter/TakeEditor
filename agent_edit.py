@@ -4,9 +4,12 @@
         [--rounds 3] [--shapes 16x9,9x16] [-- <anything make_edit.py takes: --look, --cut, --pickup, --cam2-lift ...>]
 
 No AI is used here: everything is measured on this PC (qa_edit.py's numbers, <video>_QA.json).
-Each round is its own folder, <base>_r0, <base>_r1, ...: an earlier round is never changed. A round is kept only if the
-check is strictly better than the round before (fewer FAIL, then fewer WARN); otherwise it is renamed ..._dropped
-and its fixes are not tried again. The kept round gets every shape and is copied to <project>\\WATCH with a REVIEW
+Each round is its own folder, <base>_r0, <base>_r1, ...: an earlier round is never changed (graded pictures are
+copied into the next round, the other working pictures are shared and checked after every build). If <base>_r0 is
+there from an earlier run, this run uses <base>_2, <base>_3 ... A round is kept only if the
+check is strictly better than the round before (fewer FAIL, then fewer WARN); otherwise it is renamed ..._dropped.
+A dropped round that held several fixes is tried again in halves, so one bad fix does not take the others (or your
+yes answers) with it; a fix dropped on its own is not tried again. The kept round gets every shape and is copied to <project>\\WATCH with a REVIEW
 file: what was fixed, what was tried and dropped, what is left for a person.
 
 Fixes it makes (never a spoken word: cuts go inside silence only):
@@ -20,12 +23,14 @@ Fixes it makes (never a spoken word: cuts go inside silence only):
 A change to the cuts is tried on paper first (the plan only, seconds): one that would make a new shot under 3 s is
 dropped without rendering.
 """
-import argparse, json, os, shutil, subprocess, sys, time
+import argparse, glob, json, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 argv = sys.argv[1:]
 extra = argv[argv.index("--") + 1:] if "--" in argv else []
 argv = argv[:argv.index("--")] if "--" in argv else argv
+if len([v for v in argv if v.lower().endswith((".mp4", ".mov", ".mkv", ".wav"))]) > 1:
+    sys.exit("AGENT one take at a time here. Drag a single take, or use Edit Take.bat for several. Nothing was done.")
 ap = argparse.ArgumentParser()
 ap.add_argument("take")
 ap.add_argument("--out", help="folder base; rounds are <base>_r0, _r1 ... (default: <project>\\edit_auto)")
@@ -55,7 +60,7 @@ if SET.get("ai", "off") not in AIS:
 if isinstance(SET.get("ai_experts"), list): SET["ai_experts"] = ",".join(str(e_) for e_ in SET["ai_experts"])
 for k_ in ("rounds", "ai_rounds", "token_budget"):
     if k_ in SET and not str(SET[k_]).lstrip("-").isdigit(): sys.exit("AGENT \"%s\" in editor_settings.json must be a whole number, not %r. Nothing was done." % (k_, SET[k_]))
-for k_, d_ in (("ai", "off"), ("ai_model", None), ("ai_url", None), ("ai_command", None), ("ai_tier", "text"), ("ai_experts", None), ("ai_rounds", 1), ("token_budget", 120000)):
+for k_, d_ in (("ai", "off"), ("ai_model", None), ("ai_url", None), ("ai_command", None), ("ai_tier", "text"), ("ai_experts", None), ("ai_rounds", 1), ("token_budget", 200000)):
     if getattr(a, k_) is None: setattr(a, k_, SET.get(k_, d_))
 if "rounds" in SET and "--rounds" not in argv: a.rounds = int(SET["rounds"])
 if a.ai == "off" and a.ai_default and "ai" not in SET and "--ai" not in argv: a.ai = a.ai_default
@@ -79,6 +84,27 @@ project = os.path.dirname(os.path.dirname(take))
 out = os.path.abspath(a.out or os.path.join(project, "edit_auto"))
 shapes = a.shapes.split(",")
 first = shapes[0]
+if not os.path.isfile(take): sys.exit("AGENT there is no take at %s. Nothing was done." % take)
+if a.rounds < 0: sys.exit("AGENT --rounds must be 0 or more. Nothing was done.")
+if a.start and not os.path.isdir(a.start): sys.exit("AGENT --from must be an edit folder that is there; %s is not. Nothing was done." % a.start)
+
+
+def taken(o):
+    """round folders an earlier run left under this name (the edit this run starts from does not count)"""
+    me = os.path.normcase(os.path.abspath(a.start)) if a.start else None
+    return [p for p in glob.glob(glob.escape(o) + "_r*") if re.match(r"_r\d+(_dropped)?$", p[len(o):]) and os.path.normcase(p) != me]
+
+
+if taken(out):                                       # a second run on the same take: its own names, nothing of the first run is touched
+    first_out, k_ = out, 2
+    while taken("%s_%d" % (first_out, k_)): k_ += 1
+    out = "%s_%d" % (first_out, k_)
+    print("AGENT %s_r... is there from an earlier run, so this run's rounds are %s_r0, _r1 ... (the earlier run is not touched)" % (os.path.basename(first_out), os.path.basename(out)), flush=True)
+# Windows stops at 260 characters for a whole path. Checked now, before anything is made, so no half-made folder is left.
+longest = max(len(out) + len("_r9_dropped\\_build\\qa_16x9\\") + len(base) + 40, len(os.path.dirname(out)) + len("\\WATCH\\") + len(os.path.basename(out)) + 2 * len(base) + 40)
+if longest > 255:
+    sys.exit("AGENT the folder names are too long for Windows: the files of this run would need about %d characters and Windows stops at 260.\n"
+             "AGENT Give a shorter place with --out (for example --out C:\\edits\\%s), or shorten the take's file name. Nothing was done." % (longest, base[:12]))
 
 
 def pull(args, name, default=None):
@@ -97,6 +123,10 @@ for n_ in ("--out", "--shapes", "--no-watch", "--plan-only"):
     if n_ in extra: sys.exit("AGENT %s is set by the loop itself; leave it out" % n_)
 if a.start and os.path.exists(os.path.join(a.start, "agent_state.json")):          # a round this loop kept: carry on from what it had decided
     state = json.load(open(os.path.join(a.start, "agent_state.json"), encoding="utf-8"), object_hook=lambda d: {(int(k) if k.lstrip("-").isdigit() else k): v for k, v in d.items()})
+state.setdefault("orig", {})             # a slider's value before the loop first moved it: the limit is counted from there, in every run
+state.setdefault("no", [])               # fixes a run tried alone and dropped: not tried again in a later run from this edit
+state.setdefault("done", [])             # the fixes already in this edit (their keys): never applied a second time
+done0 = list(state["done"])
 LOG = []                                 # everything decided, in order
 
 
@@ -127,9 +157,10 @@ key_of = {}
 TWEAK = {"Exposure": 0.3, "Contrast": 15, "Highlights": 20, "Shadows": 20, "Whites": 15, "Blacks": 15, "Clarity": 10, "Vibrance": 15,
          "Saturation": 10, "Temperature": 400, "Tint": 8, "Sharpening": 15, "Noise Reduction": 10}
 REFUSED = []                                           # fixes the build itself turned down, as it printed them
+FAILED = []                                            # why the last build that was allowed to fail did
 
 
-def run_make(folder, st, shape_list, plan_only=False):
+def run_make(folder, st, shape_list, plan_only=False, fatal=True):
     cmd = [sys.executable, os.path.join(HERE, "make_edit.py"), take, "--out", folder, "--shapes", ",".join(shape_list), "--no-watch"] + make_args(st, folder)
     if plan_only: cmd += ["--plan-only"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
@@ -138,28 +169,65 @@ def run_make(folder, st, shape_list, plan_only=False):
         tail = (tail + [line.rstrip()])[-30:]
         if not plan_only and line.startswith("EDIT") and "not applied" in line: REFUSED.append(line.rstrip()[5:])
         if not plan_only and line.startswith(("GRADE", "EDIT wrote", "QA ", "STEP")) and not line.startswith("QA   "): print("  " + line.rstrip()[:200], flush=True)
-    if p.wait() != 0: sys.exit("AGENT the build failed:\n" + "\n".join(tail))
+    if p.wait() != 0:
+        why = next((l for l in reversed(tail) if l.strip() and not l.startswith((" ", "Traceback", "Blender quit"))), "no reason was printed")
+        if not fatal: FAILED[:] = [why[:300]]; return False
+        lp = os.path.join(folder, "agent_build_failed.txt")
+        try: open(lp, "w", encoding="utf-8").write("\n".join(tail) + "\n")
+        except OSError: lp = None
+        sys.exit("AGENT the edit could not be made: %s\nAGENT Nothing of yours was changed.%s" % (why[:300], " The last lines the build printed are in %s" % lp if lp else ""))
+    return True
 
 
 MEDIA = (".mp4", ".jpg", ".png", ".wav")
 
 
 def carry(src, dst):
-    """the working files of one round into the next: big media as hard links (no copy, and a link that is written
-    again becomes a new file, so the old round is safe), small files copied. Finished videos and checks stay behind."""
+    """the working files of one round into the next. Finished videos and checks stay behind. Small files are copied.
+    Graded pictures are copied too: a later round may grade again into the same file name, and a hard link written in
+    place would change the old round's file as well (found Dec 7). The other working media (_build) are hard links, and
+    guard() checks after each build that none of them changed. The transcript (a hand-corrected one on a take with no
+    script) and house_rules.md are the owner's: they go along, or round 1 would be planned from the raw hearing again."""
     for root, dirs, files in os.walk(src):
         rel = os.path.relpath(root, src)
         dirs[:] = [d for d in dirs if not d.startswith("qa_")]
         os.makedirs(os.path.join(dst, rel), exist_ok=True)
         for f in files:
-            if rel == "." and "_graded_" not in f: continue                       # finished videos, plans, notes, checks
+            if rel == "." and "_graded" not in f and not f.endswith("_transcript.txt") and f != "house_rules.md": continue    # finished videos, plans, notes, checks
             if "_voice" in f or f.endswith(("_log.txt", "_segs.json")) or f.startswith("vignette_"): continue
             s_, d_ = os.path.join(root, f), os.path.join(dst, rel, f)
             if os.path.exists(d_): continue
-            if f.lower().endswith(MEDIA):
+            if f.lower().endswith(MEDIA) and rel != ".":
                 try: os.link(s_, d_); continue
                 except OSError: pass
             shutil.copy2(s_, d_)
+
+
+def stamp_of(folder):
+    """size and time of every working media file of a round: to see afterwards that a later build left them alone"""
+    got = {}
+    for root, dirs, fs in os.walk(folder):
+        for f in fs:
+            if f.lower().endswith(MEDIA):
+                try: st_ = os.stat(os.path.join(root, f)); got[os.path.join(root, f)] = (st_.st_size, st_.st_mtime_ns)
+                except OSError: pass
+    return got
+
+
+def guard(before, n):
+    """after a build: did it write into an earlier round through a shared file?"""
+    bad = [p for p, v in before.items() if not os.path.exists(p) or (os.stat(p).st_size, os.stat(p).st_mtime_ns) != v]
+    if bad: say("WARNING: round %d's build changed %d working file(s) of the round before (first: %s). That round's finished videos are whole, "
+                "but building it again would make those files again" % (n, len(bad), bad[0]))
+
+
+def set_aside(folder):
+    """a round folder that was not finished: out of the way (never deleted), so the next run starts clean"""
+    if not os.path.isdir(folder): return
+    td = os.path.join(os.path.dirname(folder), "_to_delete"); os.makedirs(td, exist_ok=True)
+    dst = os.path.join(td, os.path.basename(folder) + time.strftime("_unfinished_%H%M%S"))
+    try: os.rename(folder, dst); say("the unfinished round folder was moved to %s" % dst)
+    except OSError: pass
 
 
 def files(folder, shape=None):
@@ -240,11 +308,12 @@ def propose_review(rnd, q, folder):
                 if c2 and not fx.get("second_camera"): note = "this edit has no second camera"
                 elif not name or name not in now: note = "not a slider the editor may change (it may change: %s)" % ", ".join(TWEAK)
                 else:
-                    want = float(ac["value"]); v = max(now[name] - TWEAK[name], min(now[name] + TWEAK[name], want))
-                    if abs(v - now[name]) < 1e-6: note = "that is the value it has"
+                    ok_ = ("cam2 " if c2 else "") + name; first_ = state["orig"].get(ok_, now[name])     # where the look had it before any run of the loop
+                    want = float(ac["value"]); v = max(first_ - TWEAK[name], min(first_ + TWEAK[name], want))
+                    if abs(v - now[name]) < 1e-6: note = "that is the value it has" + (" (the loop has already moved it from %g, and %g either way is as far as it goes)" % (first_, TWEAK[name]) if abs(want - v) > 1e-6 else "")
                     else: acts.append(("rv %s %s" % ("cam2look" if c2 else "look", name), "%s: %s %s %g -> %g%s%s" % (who, "second camera," if c2 else "the look, every camera,", name, now[name], v,
                                         " (asked for %g: over the limit of %g either way)" % (want, TWEAK[name]) if abs(v - want) > 1e-6 else "", "" if c2 else "; the whole take is graded again"), "render",
-                                       lambda st, k_=name, v_=v, key_="c2tweak" if c2 else "ltweak": st[key_].update({k_: v_})))
+                                       lambda st, k_=name, v_=v, key_="c2tweak" if c2 else "ltweak", ok_=ok_, f_=first_: (st[key_].update({k_: v_}), st["orig"].setdefault(ok_, f_))))
             elif ty == "gain_span":
                 A, B = to_take(float(ac["t0"]), segs), to_take(float(ac["t1"]), segs); db = max(-6.0, min(6.0, float(ac["db"])))
                 if not (A and B) or A[1] != B[1]: note = "the span crosses a cut"
@@ -341,9 +410,20 @@ if a.start:
 else:
     cur = out + "_r0"; say("round 0: building %s" % cur); run_make(cur, state, [first])
 q = check(cur)
-say("round 0 check: %d fail, %d warn" % score(q)[:2])
-tried, kept, dropped, n = set(), [], [], 0
+say("first check: %d fault(s), %d warning(s)" % score(q)[:2])
+tried, kept, dropped, n = set(state["done"]) | set(state["no"]), [], [], 0
+pending = []                             # groups of fixes from a dropped round, to be tried again apart from each other
+plan_sig = lambda pl_: json.dumps([pl_.get("cuts"), pl_["shots"]], sort_keys=True)
 rev_left, rev_keys, yes_keys = [], set(), set()
+apart, settled = [], []                  # findings the merge marked "disagree" (reviewers want different things) and "settled" (your house rules): listed, never acted on
+
+
+def note_groups(fj_):
+    for f_ in fj_:
+        if f_.get("group") not in ("disagree", "settled"): continue
+        try: line_ = "%d:%04.1f %s (%s)" % (float(f_.get("t0", 0)) // 60, float(f_.get("t0", 0)) % 60, str(f_.get("what", ""))[:200], "+".join(f_.get("by") or []) or "a reviewer")
+        except (TypeError, ValueError): line_ = str(f_.get("what", ""))[:200]
+        (apart if f_["group"] == "disagree" else settled).append(line_)
 ai_done, waiting, limit, raised = 0, [], a.rounds, []
 asked, answered = False, ""
 
@@ -366,7 +446,7 @@ def ask_experts(folder, only_gate):
         json.dump({"changes": kept, "around_take": around, "already_raised": raised}, open(sl, "w", encoding="utf-8"), indent=1)
         cmd += ["--experts", "qa", "--second-look", sl]
     elif a.ai_experts: cmd += ["--experts", a.ai_experts]
-    say("asking the experts (%s%s): %s" % (a.ai, ", the gate only, on what changed" if only_gate else "", rnd))
+    say("asking the experts (%s%s): %s" % (a.ai, ", the final checker only, looking again at what changed" if only_gate else "", rnd))
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     for line in p.stdout:
         if line.startswith(("REVIEW", "PACKET all")): print("  " + line.rstrip()[:220], flush=True); LOG.append(time.strftime("%H:%M:%S ") + line.rstrip()[:220])
@@ -375,14 +455,17 @@ def ask_experts(folder, only_gate):
 
 
 while True:
-    acts = propose(q, cur)
-    acts = [x for x in acts if x[0] not in tried]
+    retry = pending.pop(0) if pending else None
+    if retry:
+        for x in retry: tried.discard(x[0])
+    acts = retry or [x for x in propose(q, cur) if x[0] not in tried]
     if not acts and a.ai != "off" and not a.review and ai_done < int(a.ai_rounds) and (ai_done == 0 or kept):
         rnd_ = ask_experts(cur, ai_done > 0); ai_done += 1
         if rnd_:
             ra, rl_ = propose_review(rnd_, q, cur); rev_left += rl_
             rev_keys = {x[0] for x in ra}; acts = [x for x in ra if x[0] not in tried]
             fj = json.load(open(os.path.join(rnd_, "findings.json"), encoding="utf-8"))["findings"]
+            note_groups(fj)
             w_ = ["%d:%04.1f %s: %s" % (f_["t0"] // 60, f_["t0"] % 60, f_["action"]["type"], f_["what"][:200]) for f_ in fj if f_.get("group") == "yes"]
             if w_: waiting, waiting_round, waiting_edit, waiting_q = w_, rnd_, cur, q        # a later look with none does not wipe the first one's
             status = {"auto": "the editor's to fix", "yes": "waiting for the owner's yes", "person": "left to the owner", "limit": "source limit"}
@@ -405,58 +488,99 @@ while True:
     if a.review and n == 0:                               # the experts' times are times in the edit they reviewed: round 0 only
         if not a.start or os.path.normcase(os.path.dirname(os.path.dirname(os.path.abspath(a.review)))) != os.path.normcase(cur):
             sys.exit("AGENT --review must be a round folder inside the edit given as --from")
+        if not os.path.exists(os.path.join(a.review, "findings.json")):
+            sys.exit("AGENT there are no review answers in %s yet. Run the review first (Review Edit.bat). Nothing was done." % a.review)
         ra, rev_left = propose_review(os.path.abspath(a.review), q, cur)
+        rev_left += ["%s: already in this edit from the run that made it, so it was not applied a second time" % x[1] for x in ra if x[0] in state["done"]]
         rev_keys = {x[0] for x in ra}; acts = ra + [x for x in acts if x[0] not in rev_keys]
         yes_keys = {x[0] for x in ra if x[0].startswith('yes cut')}
-        say("the review: %d fix(es) the editor can make, %d it cannot" % (len(ra), len(rev_left)))
+        fj = json.load(open(os.path.join(a.review, "findings.json"), encoding="utf-8"))["findings"]
+        w_ = ["%d:%04.1f %s: %s" % (f_["t0"] // 60, f_["t0"] % 60, f_["action"]["type"], f_["what"][:200]) for f_ in fj if f_.get("group") == "yes"]
+        note_groups(fj)
+        if w_ and not os.path.exists(os.path.join(a.review, "decisions.json")):          # not answered yet: they stay on the list (until Dec 7 they vanished here)
+            waiting, waiting_round, waiting_edit, waiting_q = w_, os.path.abspath(a.review), cur, q
+        say("the review: %d fix(es) the editor can make, %d it cannot%s" % (len(ra), len(rev_left), ", %d wait for your yes" % len(waiting) if waiting else ""))
     acts = [x for x in acts if x[0] not in tried]
     if not acts:
         say("nothing left that a computer can fix"); break
-    if n >= limit: break
+    if n >= limit:
+        if a.ai != "off" and not ai_done and not a.review: say("the experts were not asked: the loop stopped at --rounds %d before the review" % a.rounds)
+        say("stopped at %d round(s) (--rounds): %d fix(es) were not tried" % (limit, len(acts) + sum(len(g) for g in pending))); break
     n += 1
     nxt = out + "_r%d" % n
-    if os.path.exists(nxt): sys.exit("AGENT %s is already there: give another --out" % nxt)
-    carry(cur, nxt)
-    base_short = shorts(json.load(open(files(cur)["plan"], encoding="utf-8")))
-    trial, chosen, from_review = clone(state), [], False
+    if os.path.exists(nxt) or os.path.exists(nxt + "_dropped"): sys.exit("AGENT %s is already there. Give another name with --out. Nothing more was done." % nxt)
+    try: carry(cur, nxt)
+    except OSError as e_:
+        set_aside(nxt); sys.exit("AGENT round %d could not be started: Windows would not copy a file (%s). If the name is very long, give a shorter place with --out." % (n, e_))
+    pl0 = json.load(open(files(cur)["plan"], encoding="utf-8")); base_short = shorts(pl0); base_sig = plan_sig(pl0)
+    trial, chosen, from_review, chosen_acts = clone(state), [], False, []
     for key, what, kind, fn in acts:
-        tried.add(key)
+        tried.add(key); act0 = (key, what, kind, fn)
         if kind == "plan":                               # on paper first: the plan only
-            t2 = clone(trial); fn(t2); run_make(nxt, t2, [first], plan_only=True)
-            now_short = shorts(json.load(open(files(nxt)["plan"], encoding="utf-8")))
+            t2 = clone(trial); fn(t2)
+            if not run_make(nxt, t2, [first], plan_only=True, fatal=False):
+                say("round %d, not done: %s (the plan could not be made with it: %s)" % (n, what, FAILED[0])); dropped.append(what + " (the plan could not be made with it)"); continue
+            pl2 = json.load(open(files(nxt)["plan"], encoding="utf-8")); now_short = shorts(pl2)
+            if plan_sig(pl2) == base_sig:
+                say("round %d, not done: %s (it changes nothing in the edit)" % (n, what)); dropped.append(what + " (it changed nothing)"); continue
             ok = now_short < base_short if key.startswith("short") else now_short <= base_short
             if not ok and key.startswith("dead"):        # the trim makes a short shot: carry the shot through the cut instead of changing it there
                 t3 = clone(trial); fn(t3); c0_, c1_ = [float(v) for v in t3["cut"][-1].split("-")]; t3["join"] = t3["join"] + [round((c0_ + c1_) / 2, 2)]
-                run_make(nxt, t3, [first], plan_only=True)
-                pl3 = json.load(open(files(nxt)["plan"], encoding="utf-8")); now_short = shorts(pl3)
+                if not run_make(nxt, t3, [first], plan_only=True, fatal=False): pl3 = {"shots": [], "cuts": []}; now_short = base_short + 1
+                else: pl3 = json.load(open(files(nxt)["plan"], encoding="utf-8")); now_short = shorts(pl3)
                 if any(s.get("join_refused") and abs(s["t0"] - c1_) < 0.05 for s in pl3["shots"]):
-                    what += "; the shot could not be carried through the cut either, because he moves during that pause"
+                    what += "; the shot could not be carried through the cut either, because you move during that pause"
                 if now_short <= base_short:
-                    ok = True; what += ", the shot carried through the cut (a short dissolve, no change of size)"
+                    ok = True; pl2 = pl3; what += ", the shot carried through the cut (a short dissolve, no change of size)"
                     fn = lambda st, f=fn, m=t3["join"][-1]: (f(st), st.update(join=st["join"] + [m]))
             if key.startswith("rv join") and not any(s.get("join") and abs(s["t0"] - float(key.split()[-1])) < 0.06 for s in json.load(open(files(nxt)["plan"], encoding="utf-8"))["shots"]):
-                say("round %d, not done: %s (he moves during that pause, so a dissolve would show)" % (n, what)); dropped.append(what + " (he moves during that pause)"); continue
+                say("round %d, not done: %s (you move during that pause, so a dissolve would show)" % (n, what)); dropped.append(what + " (you move during that pause)"); continue
             if not ok and key not in yes_keys:
                 say("round %d, not done: %s (it would leave %d shot(s) under 3 s)" % (n, what, now_short)); dropped.append(what + " (would make a shot under 3 s)"); continue
-            base_short = now_short
-        fn(trial); chosen.append(what); key_of[what] = key; say("round %d, trying: %s" % (n, what)); from_review = from_review or key in rev_keys
+            base_short = now_short; base_sig = plan_sig(pl2)
+        was_ = json.dumps(trial, sort_keys=True); fn(trial)
+        if json.dumps(trial, sort_keys=True) == was_:        # the fix asks for what is already so: not a fix, and not reported as one
+            say("round %d, not done: %s (it changes nothing: the edit already has it)" % (n, what)); dropped.append(what + " (it changed nothing)"); continue
+        chosen.append(what); chosen_acts.append(act0); key_of[what] = key; say("round %d, trying: %s" % (n, what)); from_review = from_review or key in rev_keys
     if not chosen:
-        os.rename(nxt, nxt + "_dropped"); say("round %d: no fix survived the plan check" % n); continue
-    del REFUSED[:]; run_make(nxt, trial, [first])
+        os.rename(nxt, nxt + "_dropped"); say("round %d: none of the fixes would work" % n); continue
+    before_ = stamp_of(cur)
+    del REFUSED[:]; built = run_make(nxt, trial, [first], fatal=False)
+    guard(before_, n)
+    if not built:                                        # the build fell over with these fixes in it: the edit before stays, the fixes are tried apart
+        say("round %d could not be built with these fixes: %s" % (n, FAILED[0]))
+        try: os.rename(nxt, nxt + "_dropped")
+        except OSError: set_aside(nxt)
+        if len(chosen_acts) > 1:
+            h_ = (len(chosen_acts) + 1) // 2; pending[:0] = [chosen_acts[:h_], chosen_acts[h_:]]; limit += 2
+            say("round %d dropped. Its %d fixes will be tried again in two smaller groups" % (n, len(chosen_acts)))
+        else: dropped += [c + " (the edit could not be built with it)" for c in chosen]; say("round %d dropped" % n)
+        continue
     for r in REFUSED:                                    # asked for, but the build would not do it: say so, do not count it as fixed
-        say("round %d, the build turned down: %s" % (n, r)); dropped.append("an expert's " + r)
+        say("try %d: this fix could not be made: %s" % (n, r)); dropped.append("an expert's " + r)
     off = {r.split(" not applied")[0].split()[-1] for r in REFUSED if r.startswith("caption fix at ")}    # take seconds, as in the action's key
     chosen = [c for c in chosen if not (" cap" in key_of.get(c, "") and key_of[c].split()[-1] in off)]
     q2 = check(nxt)
-    say("round %d check: %d fail, %d warn (before: %d fail, %d warn)" % (n, q2["fails"], q2["warns"], q["fails"], q["warns"]))
+    say("check after round %d: %d fault(s), %d warning(s) (before: %d and %d)" % (n, q2["fails"], q2["warns"], q["fails"], q["warns"]))
+    if not chosen:                                       # the build turned every one of them down
+        os.rename(nxt, nxt + "_dropped"); say("round %d dropped: none of its fixes could be made" % n); continue
     if score(q2) < score(q) or (from_review and score(q2) <= score(q)):      # experts' fixes are not ones the check can count: no worse is enough
+        trial["done"] = sorted(set(trial["done"]) | {key_of[c] for c in chosen})
         state, cur, q = trial, nxt, q2; kept += chosen; say("round %d kept" % n)
         json.dump(state, open(os.path.join(cur, "agent_state.json"), "w", encoding="utf-8"))     # so a later run can start --from this round
     else:
-        os.rename(nxt, nxt + "_dropped"); dropped += [c + " (the check was %s)" % ("worse" if from_review else "no better") for c in chosen]; say("round %d dropped: the check was %s" % (n, "worse" if from_review else "no better"))
+        why_ = "worse" if from_review else "no better"
+        os.rename(nxt, nxt + "_dropped")
+        live = [x for x in chosen_acts if any(key_of.get(c) == x[0] for c in chosen)]
+        if len(live) > 1:                                # one of them spoiled it: which one is not known, so they are tried apart (your yes answers too)
+            h_ = (len(live) + 1) // 2; pending[:0] = [live[:h_], live[h_:]]; limit += 2
+            say("round %d dropped: the check was %s. Its %d fixes will be tried again in two smaller groups, so one bad fix does not lose the others" % (n, why_, len(live)))
+        else:
+            dropped += [c + " (the check was %s)" % why_ for c in chosen]; state["no"] = sorted(set(state["no"]) | {x[0] for x in live}); say("round %d dropped: the check was %s" % (n, why_))
 
 # ---- the kept round: every shape, then WATCH
 final = cur
+if not (a.start and cur == os.path.abspath(a.start)): json.dump(state, open(os.path.join(cur, "agent_state.json"), "w", encoding="utf-8"))
 if a.start and cur == os.path.abspath(a.start): say("no round beat the edit it started from: %s stays the one to watch" % cur)
 else:
     rest = [s for s in shapes if not os.path.exists(files(final, s)["mp4"])]
@@ -471,16 +595,16 @@ for s in shapes:
     kind = "TALL (phone)" if s == "9x16" else "WIDE (YouTube)"
     shutil.copy2(f["mp4"], os.path.join(watch, "%s %s - %s.mp4" % (ver, kind, base)))
     if os.path.exists(f["mp4"][:-4] + ".srt"): shutil.copy2(f["mp4"][:-4] + ".srt", os.path.join(watch, "%s %s - %s.srt" % (ver, kind, base)))
-review = ["REVIEW of %s (%s)" % (base, ver), "", "The check now: %d fail, %d warn. %s" % (score(q)[:2] + ("No AI was used; everything here was measured on this PC." if (a.ai == "off" or not ai_done) and not a.review else
+review = ["REVIEW of %s (%s)" % (base, ver), "", "The check now: %d fault(s), %d warning(s). %s" % (score(q)[:2] + ("No AI was used; everything here was measured on this PC." if (a.ai == "off" or not ai_done) and not a.review else
            "The check is measured on this PC; the reviewers' findings came from %s." % (a.ai if ai_done else "the review you ran"),)), "",
-          "Fixed by the loop:"] + (["  " + k for k in kept] or ["  nothing"]) + ["", "Tried and dropped:"] + (["  " + d for d in dropped] or ["  nothing"]) + \
+          "Fixed by the loop:"] + (["  " + k for k in kept] or ["  nothing"]) + (["", "Already in the edit this run started from: %d fix(es) from the run that made it (its own REVIEW lists them)." % len(done0)] if done0 else []) + ["", "Tried and dropped:"] + (["  " + d for d in dropped] or ["  nothing"]) + \
          (["", "From the experts, not done by the editor:"] + ["  " + r for r in rev_left] if rev_left else []) + \
-         (["", "Waiting for your yes (they change the words). To answer: run review_decide.ps1 on " + waiting_round + ", then agent_edit.py with --from " + waiting_edit + " and --review that folder:"]
+         (["", "The reviewers did not agree on these, so nothing was done. You decide:"] + ["  " + r for r in apart] if apart else []) +          (["", "Raised by a reviewer but already settled by your house rules, so nothing was done:"] + ["  " + r for r in settled] if settled else []) +          (["", "Waiting for your yes (they change the words). To answer: run review_decide.ps1 on " + waiting_round + ", then agent_edit.py with --from " + waiting_edit + " and --review that folder:"]
           + ["  " + w for w in waiting] if waiting else []) +          (["", "Your answers on what changes the words: " + answered] if answered else []) +          ["", "Left for a person (the check's own lines):"] + (["  %s  %s" % tuple(r) for r in left] or ["  nothing"]) + \
          ["", "To build this edit again by hand: make_edit.py \"%s\" %s" % (take, " ".join('"%s"' % v if " " in v else v for v in make_args(state, final))),
           "", "The check cannot hear or judge a performance. Watch it once."]
 open(os.path.join(watch, "%s REVIEW - %s.txt" % (ver, base)), "w", encoding="utf-8").write("\n".join(review) + "\n")
 json.dump({"take": take, "final": final, "state": state, "kept": kept, "dropped": dropped, "log": LOG, "seconds": round(time.time() - t_start)},
           open(os.path.join(final, "agent_log.json"), "w", encoding="utf-8"), indent=1)
-say("done in %.0f min: %s (%d fail, %d warn). Watch folder: %s" % ((time.time() - t_start) / 60, final, q["fails"], q["warns"], watch))
+say("done in %.0f min: %s (%d fault(s), %d warning(s)). Watch folder: %s" % ((time.time() - t_start) / 60, final, q["fails"], q["warns"], watch))
 print("\n".join(review))

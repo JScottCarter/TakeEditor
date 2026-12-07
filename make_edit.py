@@ -23,7 +23,7 @@ def active_look():
     except OSError: name = "evening"
     return os.path.join(d, (name if name.endswith(".json") else name + ".json"))
 ap = argparse.ArgumentParser()
-ap.add_argument("takes", nargs="+")
+ap.add_argument("takes", nargs="*")
 ap.add_argument("--cut", help="stretches to remove, take seconds: 45.6-51.1[,70.2-71.0] (one take only)")
 ap.add_argument("--look", help="a look name or file (default: the one picked in the Look window)")
 ap.add_argument("--no-grade", action="store_true", help="cut the take as recorded (no look)")
@@ -40,7 +40,7 @@ ap.add_argument("--pick-gain", default="", help="passed to edit_take.py (the fix
 ap.add_argument("--join", default="", help="passed to plan_edit.py (the fix loop): take seconds of cuts the shot is carried through")
 ap.add_argument("--shot-fix", default="", help="passed to plan_edit.py (the review loop): 123.4=wide,200.1=cam1")
 ap.add_argument("--fixes", help="passed to edit_take.py (the review loop): a JSON file of caption and level fixes")
-ap.add_argument("--voice", help="a finished voice track to use as it is (fixed in another program from handoff\<name>_voice_raw.wav); same length as the edit")
+ap.add_argument("--voice", help="a finished voice track to use as it is (fixed in another program from handoff\\<name>_voice_raw.wav); same length as the edit")
 ap.add_argument("--plan-only", action="store_true", help="stop after the plan (the fix loop tries a change on paper before rendering it)")
 ap.add_argument("--no-watch", action="store_true", help="do not copy the finished videos to the WATCH folder (trial rounds of the fix loop)")
 ap.add_argument("--redo", action="store_true", help="make the plan's steps again (face, words)")
@@ -49,13 +49,38 @@ ap.add_argument("--no-tighten", action="store_true", help="leave every pause as 
 ap.add_argument("--no-check", action="store_true", help="skip the quality check at the end")
 a = ap.parse_args()
 if not a.look: a.look = active_look()
-elif not os.path.exists(a.look): a.look = os.path.join(HERE, "looks", a.look + ("" if a.look.endswith(".json") else ".json"))
+elif not os.path.isfile(a.look): a.look = os.path.join(HERE, "looks", a.look + ("" if a.look.endswith(".json") else ".json"))
 lookname = os.path.splitext(os.path.basename(a.look))[0]
+
+# ---- what was asked for is checked before any work starts: a wrong word ends in one sentence, not minutes later
+import re
+VIDEO = (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm")
+if not a.takes: sys.exit("Give me a take: make_edit.py <take.mp4>. For the options, add --help.")
+for t_ in a.takes:
+    if not os.path.isfile(t_): sys.exit("I cannot find that take: %s. Drag the take's .mp4 onto Edit Take.bat." % os.path.abspath(t_))
+    if not t_.lower().endswith(VIDEO): sys.exit("This file is not a video I can read: %s. A take is an .mp4 from the takes folder." % os.path.basename(t_))
+for s_ in a.shapes.split(","):
+    if s_ not in ("16x9", "9x16"): sys.exit('--shapes: "%s" is not a shape I can make. Use 16x9 (wide), 9x16 (tall), or both: --shapes 16x9,9x16.' % s_)
+for part in (a.cut.split(",") if a.cut else []):
+    m_ = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*", part)
+    if not m_ or float(m_.group(1)) >= float(m_.group(2)):
+        sys.exit('--cut: "%s" is not a stretch of the take. Give seconds from-to, for example --cut 45.6-51.1 (several: 45.6-51.1,70.2-71.0).' % part.strip())
+if len(a.takes) > 1 and (a.cut or a.pickup):
+    sys.exit("--cut and --pickup belong to one take: its seconds mean nothing in another. Run one take at a time with them.")
+if not a.no_grade:
+    if not os.path.isfile(a.look):
+        try: names = sorted(os.path.splitext(f)[0] for f in os.listdir(os.path.join(HERE, "looks")) if f.endswith(".json"))
+        except OSError: names = []
+        sys.exit('There is no look named "%s". The looks are: %s. Give one with --look <name>, pick one in the Look window, or use --no-grade for no look.' % (lookname, ", ".join(names) or "(none found)"))
+    try:
+        if not isinstance(json.load(open(a.look, encoding="utf-8")), dict): raise ValueError("it is not a list of sliders")
+    except ValueError as e:
+        sys.exit('The look file %s cannot be read (%s). Save the look again from the Look window, or pick another with --look <name>.' % (a.look, e))
 
 blender = next((c for c in (os.environ.get("TELEPROMPTER_BLENDER", ""),
                             os.path.join(HERE, "..", "Blender", "blender-5.2.3", "blender.exe")) if c and os.path.exists(c)), None)
 if not blender:
-    sys.exit("Blender not found (set TELEPROMPTER_BLENDER)")
+    sys.exit("Blender was not found. It should be in the Blender folder beside the TakeEditor folder (or set TELEPROMPTER_BLENDER to blender.exe).")
 blender = os.path.abspath(blender)
 fast = os.path.abspath(os.path.join(HERE, "..", "Blender", "tools", "run_fast.ps1"))
 tts = next((c for c in (os.environ.get("TELEPROMPTER_TTS", ""), os.path.join(HERE, "tts"), os.path.join(HERE, "..", "tts"),
@@ -71,6 +96,7 @@ def blend(*args):
     return cmd
 
 
+WARNED = []                              # every "warning:" line a step printed, said again at the end where it is seen
 LOG = None                               # <edit>\_build\<take>_log.txt: everything every step printed, so a failure can be read afterwards
 
 
@@ -87,13 +113,20 @@ def run(cmd, show=("PLAN", "  ", "EDIT shot", "EDIT wrote", "EDIT frames", "EDIT
     tail = []
     for line in p.stdout:
         tail = (tail + [line.rstrip()])[-25:]
+        if " warning: " in line and line.rstrip() not in WARNED: WARNED.append(line.rstrip())
         if not any(k in line for k in ("append frame", "Append frame", "Fra:", "Saved:", " Time:", "| Rendering", "| Finished")): log(line.rstrip())
         if line.startswith(show) or " not applied" in line:
             print(line.rstrip(), flush=True)
     code = p.wait()
     if code not in ok_codes:
         log("STEP FAILED (exit %d)" % code)
-        sys.exit("STEP FAILED (the full log is %s):\n" % LOG + "\n".join(tail))
+        # the plain sentence goes last: the Teleprompter's window shows the last line
+        step = next((os.path.basename(c)[:-3] for c in cmd if c.endswith(".py")), os.path.basename(cmd[0]))
+        said = [l.strip() for l in tail if l.strip()]
+        crashed = any(l.startswith("Traceback") for l in said)       # a program fault: its last "...Error:" line is the reason
+        own = ([l for l in said if "Error" in l] if crashed else []) or \
+            [l for l in said if l.startswith(("PLAN ", "EDIT ", "QA ", "GRADE ", "DEPTH ", "FOCUS ", "PREP "))] or said or ["it gave no reason"]
+        sys.exit("\n".join(tail) + "\nThe edit stopped at the step '%s'. What went wrong: %s. Details: %s" % (step, re.sub(r"^(PLAN|EDIT|QA|GRADE|DEPTH|FOCUS|PREP) ", "", own[-1])[:300].rstrip("."), LOG))
     return code
 
 
@@ -124,7 +157,7 @@ def used(pl, cam, shift=0.0, pad=0.75):
     return ",".join("%.2f-%.2f" % tuple(s) for s in spans)
 
 
-look = json.load(open(a.look, encoding="utf-8")) if os.path.exists(a.look) else {}
+look = json.load(open(a.look, encoding="utf-8")) if os.path.isfile(a.look) and not a.no_grade else {}
 
 
 def tweaks(*parts):
@@ -151,6 +184,7 @@ for take in a.takes:
     print("\n==== %s" % base, flush=True)
 
     cmd = [sys.executable, os.path.join(HERE, "plan_edit.py"), "--take", take, "--out", edit]
+    WARNED.clear()
     if a.cut and len(a.takes) == 1: cmd += ["--cut", a.cut]
     if a.redo: cmd += ["--redo"]
     if a.no_tighten: cmd += ["--no-tighten"]
@@ -272,8 +306,9 @@ for take in a.takes:
             code = run([sys.executable, os.path.join(HERE, "qa_edit.py"), mp4, "--plan", plan], ok_codes=(0, 2))
             print("QA %s: %s (read %s)" % (os.path.basename(mp4), "PASS" if code == 0 else "FAIL", os.path.splitext(mp4)[0] + "_QA.txt"), flush=True)
     # The videos to watch, alone in one folder with names that say which is which. The edit folder is full of working
-    # files with long names that OneDrive's phone app cuts off in the middle (Scott, Dec 6: "extremely difficult to know
+    # files with long names that OneDrive's phone app cuts off in the middle (the owner, Dec 6: "extremely difficult to know
     # which video to watch").
+    for w_ in WARNED: print("CHECK THIS before you publish: " + re.sub(r"^[A-Z]+ warning: ", "", w_), flush=True)
     if a.no_watch:
         print("DONE %s in %.0f s  (log: %s)" % (base, time.time() - t_start, LOG), flush=True); continue
     import shutil

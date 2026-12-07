@@ -98,11 +98,23 @@ plain = lambda s: "".join(c for c in unicodedata.normalize("NFKD", s) if not uni
 norm = lambda s: re.sub(r"[^a-z0-9']", "", plain(s).lower())
 ws = [(t, norm(w)) for t, w in words if norm(w)]
 flags = []
+whisper_loops = 0
 i = 0
 while i < len(ws):
     hit = next((k for k in (4, 3, 2, 1) if i + 2 * k <= len(ws) and [w for _, w in ws[i:i + k]] == [w for _, w in ws[i + k:i + 2 * k]]), 0)
     if hit:
-        flags.append((ws[i][0], 'said twice: "%s"' % " ".join(w for _, w in ws[i:i + hit]), [w for _, w in ws[i:i + hit]])); i += 2 * hit
+        # The same words three times or more with next to no time between them is Whisper stuck in a loop, not a slip
+        # of yours (seen Dec 7: a "misspeak" nobody said). Nobody says a phrase three times in the time of one.
+        def copies(k):
+            g = [w for _, w in ws[i:i + k]]; n = 1
+            while i + (n + 1) * k <= len(ws) and [w for _, w in ws[i + n * k:i + (n + 1) * k]] == g: n += 1
+            return n
+        hit = max((1, 2, 3, 4), key=lambda k: (copies(k) >= 3, k == hit))      # the shortest phrase that repeats 3 times, else the one found
+        gram = [w for _, w in ws[i:i + hit]]; r = copies(hit)
+        looped = r >= 3 and ws[i + (r - 1) * hit][0] - ws[i][0] < 0.12 * hit * (r - 1)
+        if looped: whisper_loops += 1
+        else: flags.append((ws[i][0], 'said %s: "%s"' % ("twice" if r == 2 else "%d times" % r, " ".join(gram)), gram))
+        i += r * hit
     else: i += 1
 # second opinion: wav2vec2 writes the sounds as made, with no tidying (literal_words.py). A repeat both models heard
 # is almost certainly real; one only Whisper heard is usually Whisper stuttering, not you.
@@ -118,6 +130,7 @@ if lw is not None:
     done = []
     for t, what, rw in flags:
         both = lit_repeat(t, len(rw))
+        if not both and " times: " in what: whisper_loops += 1; continue       # three times and more, heard by Whisper alone: its own loop
         done.append((t, what + ("  (both models heard it: real)" if both else "  (Whisper only: probably not a stumble)")))
     j = 0
     while j < len(lw) - 1:
@@ -145,6 +158,8 @@ for c0, c1, kind, was, keep, said in cuts:
     lines.append("  %7.2f s  %-10s %.2f -> %.2f s   %s" % (c0, kind, was, keep, said))
 lines.append("CHECK BY EAR: %d possible misspeak%s (times in the trimmed file)" % (len(flags), "" if len(flags) == 1 else "s") if flags
              else "No repeated words%s found. Whisper tidies small slips, so listen once." % (" or differences from the script" if a.script else ""))
+if whisper_loops:
+    lines.append("  (left out: %d place%s where the word finder repeated itself. That is its own loop, not something you said.)" % (whisper_loops, "" if whisper_loops == 1 else "s"))
 for t, what in flags:
     lines.append("  %d:%05.2f  %s" % (new_time(t) // 60, new_time(t) % 60, what))
 report = "\n".join(lines)

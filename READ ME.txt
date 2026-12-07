@@ -1,130 +1,15 @@
 TAKE EDITOR
 ===========
-The editor for teleprompter takes: first-pass video edit (make_edit.py, Edit Take.bat), the looks, the voice tools
-and the podcast builder. Split from the Teleprompter on Dec 6, 2026; it sits in a folder named TakeEditor beside the
-Teleprompter folder, and uses the same Blender and tts folders (found beside it). The Teleprompter's Look, Sound
-check, Make video and Build podcast windows run the scripts here. The sections below on recording and the prompter
-describe the Teleprompter, which is its own program now; the sections on editing, looks and sound apply here.
+The editor for teleprompter takes: the first-pass video edit (make_edit.py, Edit Take.bat), the check, the fix
+loop, the review by experts, the looks, the voice tools and the podcast builder. It sits in a folder named
+TakeEditor beside the Teleprompter folder and uses the same Blender and tts folders (found beside it).
 
-TELEPROMPTER
-============
+RECORDING IS THE TELEPROMPTER'S JOB
+  The strip under the camera, recording, the light check, the Sound check window, the Look window, the Make the
+  video window and the Build the podcast window are all the Teleprompter (..\Teleprompter\READ ME.txt). Those
+  windows run the scripts in this folder. Everything below can also be run without the Teleprompter.
 
-A strip that sits right under the webcam, follows your voice, and records every take.
-The app itself needs only Windows (PowerShell 5.1 and .NET, built in). Voice follow is best with the Whisper
-environment (see WHISPER ENVIRONMENT); without it, it falls back to Windows' own speech recognition.
-
-START
-  Double-click "Teleprompter.bat" here (or the Teleprompter shortcut on the desktop / taskbar), or drag a script
-  .txt onto it.
-  First run: the strip opens at the top of the big monitor with an orange arrow. Drag the strip until the arrow
-  points straight at the lens, drag an edge to resize (keep it narrow: 5 to 7 words a line), press Enter.
-
-RECORD A TAKE
-  The strip has buttons: Record (becomes Stop during a take) and Start over. Or use the keys:
-  Space / Ctrl+Alt+R   Record: the camera starts, a 3-2-1 countdown runs, then the words start.
-                       Just read. The words follow your voice; if you stop or ad-lib, they wait.
-  Esc / Ctrl+Alt+S     STOP. It keeps rolling 2 seconds, then saves.
-  Home / Ctrl+Alt+N    Start over from the top as a new take. The current take is saved first.
-  B                    Mark the take as bad (the file gets _BAD).   M / Ctrl+Alt+M  drop a marker.
-  The Ctrl+Alt keys work from any window. F8 / F10 / F9 do the same, but on this laptop they may need Fn.
-  Drag the strip to move it at any time, even mid-take.
-  Ctrl+Down makes the strip one line taller (more of what comes next), Ctrl+Up one line shorter. Also in menu > Text.
-  Or drag any edge of the strip, or the grip in its bottom right corner. Dragging the middle moves the strip.
-  After each take the strip shows a review card: whether the sound is good, quiet, too loud or silent, the take
-  drawn as a waveform, and Play (click the waveform to play from that point). Keep goes back to the script,
-  Record again starts a new take, Bad take renames the file with _BAD. Any time: menu > Takes > Review the last
-  take. Switch the card off in menu > Takes > Show that review after every take.
-  Video takes play in the card too, and get the same sound verdict: take_audio.ps1 has Windows pull the sound out
-  of the mp4 (about a second), then it is measured like a podcast take.
-  A video take plays right on the card too (click the picture or Play; the bar under it sets the position).
-  With no script loaded the strip shows a welcome screen with Open, Paste and Write buttons. Messages appear as a
-  banner over the bottom of the text. Menu > How it works is a six-step guide; the keys are listed under it.
-  In the bottom bar, click VOICE / SPEED / MANUAL to change how the words move; hover anything for what it means.
-
-WHERE THE TAKES GO
-  Next to the script, in a "takes" folder: <name>_take_01.mp4, _take_02.mp4 ... (never overwritten).
-  takes_log.csv lists each take: length, the second the text started (trim the front there), how far you read,
-  BAD flag, markers.  T opens the folder.
-
-FOCUS MODE (F, on by default)
-  Shows one short phrase (2 to 3 words) at a time, big and centred right under the lens, with the next phrase dim
-  below it. Your eyes barely move, so on camera it looks like you are talking, not reading. F switches back to the
-  scrolling text. Phrases break at commas and full stops and at your {delivery notes}.
-
-FOLLOW MODES (V switches)
-  Voice   default. Listens on the Windows default microphone with Whisper (small.en) on the GPU, using the
-          tts\.venv Python and the model already in tts\hf-cache (offline). Takes about 10 s to load at start.
-          If that is missing it falls back to Windows speech, which is much weaker on a far camera mic.
-  Speed   steady words per minute; Up/Down change it (Ctrl+Up/Down from any window).
-  Manual  arrows, PgUp/PgDn (sentence), mouse wheel, or a presenter clicker.
-
-MICROPHONE
-  Voice follow uses the mic picked under "Voice follow mic" (default: the same mic as the recording).
-  The gold word runs slightly ahead of what was recognised, at your own pace, so it sits on the word you are
-  saying; it never runs into the next sentence before you get there. The recording uses the mic picked in the menu (Sound > Microphone),
-  default = Windows default. AirPods work, but Windows records them at phone-call quality (16 kHz) and switches
-  their sound to call mode; the Samsung camera's mic usually sounds better in the video. Try both.
-
-  CHOOSING THE CAMERA AND THE MICROPHONE
-  Camera: menu > Picture > Choose the camera and check the framing (or click "Camera: ... (change)" on the start
-  screen). The window has a list of cameras above the live picture: pick one and the picture changes to it.
-  Microphone: menu > Sound > Choose the microphone and see its level (or click "Mic: ... (change)"). Pick one, talk,
-  and the bar shows what it hears. The Sound check button is in the same window.
-  A camera or mic the app has seen before but cannot find now is listed greyed as "not connected": plug it in and it
-  becomes pickable within a few seconds (the Samsung camera needs the monitor's USB-C cable, not only HDMI). If the
-  chosen one is missing when a take starts, a message says which device is used instead.
-  A device Windows itself does not offer cannot be listed. AirPods connected as headphones only (no AirPods entry
-  under Windows Settings > System > Sound > Input) have no microphone for any app to open.
-
-  TWO CAMERAS (a second angle to cut to)
-  With two cameras connected, a video take can record both. Sound always comes from the one chosen mic.
-  1. Pick it: menu > Picture > Second camera (or the "Second camera" list in the framing window, which shows both
-     pictures side by side). "Off" records one camera as before. With only one camera connected nothing changes.
-  2. Say which lines are for it: menu > Script > Pick the lines for the second camera. Tick the paragraphs you will
-     say into the second camera. A tick writes {camera 2} at the start of that paragraph in the script file
-     ({camera 1} switches back inside a paragraph, if you type it yourself).
-  3. Tell the strip where that camera is: menu > Picture > Second camera > Place the strip under the second camera.
-     The strip moves to the other screen; drag and size it under that camera, then pick "Save the strip's place" in
-     the same menu. Without this it sits at the top centre of the other screen.
-  During a take the strip jumps to the other screen for those lines, with a small "(camera 2)" note, and jumps back
-  with "(camera 1)". Turn, then read. In steady-speed mode the text waits a beat at each jump.
-  Files: the second camera goes to takes\cam2\<same name>.mp4, with <same name>.json holding the seconds you were
-  on it. Edit Take.bat lines the two files up by their sound, cuts to the second camera for those stretches and back,
-  gives it the same look, and pulls its colour toward the main camera's. A take with a second file but no marked
-  lines uses the stretches where you lean toward the second camera instead (a guess; marking lines is exact).
-  Good to know: put the second camera near eye height and about an arm's length away, and dim that screen (menu >
-  Screen > Black on every screen). A laptop camera is 720p and softer than the main one: best for short asides.
-
-LIGHT
-  Blackout   From Record until the take is saved, the strip's screen turns black (the strip stays on top), so the
-             monitor does not light you from below or show up as a bright reflection in glass behind you.
-             L keeps it black all the time. Menu > Screen: turn it off for takes, or black out all screens.
-  Auto light (button in the Light check, or A while it is open): uses the screen behind the strip as a light.
-             Scans each ninth of the screen (black reference, then that area) and measures how it lights the left,
-             right, top and bottom of your face, glare on your glasses and reflections behind you. Then it sets
-             each area's brightness and warm/cool tint for the chosen style and locks white balance:
-               Cinematic  warm key from one side, cool fill, ~2.5:1      Natural  soft, ~1.5:1, true colour
-               Dramatic   ~4:1 side light                                Beauty   even, from above
-               Even       flat front light
-             Key side: the side the room already lights (default), or picture left / right.
-             "Apply style" reuses the last scan (about 15 s). Hold still and look at the lens during a scan;
-             it retakes if you move. The screen can only add light: if the room already lights your shadow side,
-             the report says which lamp to dim for more contrast. The result is used for
-             every take (menu > Picture: Light my face with the screen; Camera back to automatic). Run it again when the room
-             light changes (daylight vs lamps). Exposure stays automatic: this camera's manual exposure is black.
-  K          Light check before you record: blacks out the screen, takes a camera snapshot, finds your face and
-             reports face brightness (aim 110 to 170 of 255), even light left/right, background brighter than you,
-             hot spots and reflections, centring and size in frame. Fix one thing, press Check again.
-
-OTHER KEYS
-  F1 or ?  all keys          O  open script     Ctrl+V  paste a script     E  edit the script
-  Ctrl +/- or Ctrl+wheel     text size          C  place under the camera  X  mirror text
-  P  camera framing preview (only between takes)  R  recording on/off       F11  click-through
-  Right-click (or the menu button) for the menu. Top: the take. Mode: Video, Podcast or Practice. Then one submenu each for
-  Script, Follow, Text, Sound (sound check, microphone), Picture (camera, light, look), Screen (blackout, position)
-  and Takes (folder, countdown, length warning). Submenu titles show the current choice; on/off items show a tick.
-
-LOOK (G, between takes): grade a take like Lightroom
+LOOK: grade a take like Lightroom (the window is the Teleprompter's: press G there, between takes)
   The easy way: press the big "Auto" button at the top. It finds your face (skin colour on the person nearest the
   camera), takes out a colour cast, sets every slider to a starting look, then moves Exposure until your face
   measures as bright as that look wants, with the brightest part of the face kept from burning. The face decides
@@ -149,47 +34,28 @@ LOOK (G, between takes): grade a take like Lightroom
   The vignette is left out of the graded video on purpose: it goes on the final framed shot.
   Needs Blender (..\Blender\blender-5.2.3, or TELEPROMPTER_BLENDER) and the tts environment for depth.
 
-SCRIPTS
-  Plain text. Each line is a paragraph. ElevenLabs tags like [warmly] are hidden.
-  Delivery notes: {slight smile} shows as a small orange note before the next words; // shows a pause mark.
-  Neither is read or matched against your voice. Example: He called it {slight smile} slide rule technology
-  and: he was calm and thoughtful. // {turning point} I realized he wasn't attacking me.
-  The time estimate turns orange past the length warning (default 2:55, the Shorts limit).
-
-OTHER PROGRAMS
-  Anything that can send a window message can drive it: PostMessage(window, 0x8001, virtual-key, 0).
-
-FILES
-  Teleprompter.bat  start it (double-click, or drop a script on it)
-  Teleprompter.ps1  launcher (compiles Teleprompter.cs at start, about 2 seconds)
-  Teleprompter.cs   the app          recorder.ps1  camera and audio-only recording, face detection, camera controls
-  whisper_follow.py voice follow (Whisper on the GPU)
+FILES (the Teleprompter's own files are listed in its READ ME)
   take_srt.py       subtitles for a take, worded like the script, timed to what was said
   Edit Take.bat     first-pass edit: punch-in cuts, the look, 16:9 + 9:16 (see FIRST-PASS EDIT)
   edit_take.py      Blender edit of a take: automatic cut with 1 s lead-in and hold, -14 LUFS, crop,
                     optional burned-in captions (--burn) and voice cleanup (--clean)
   voice_clean.py    EQ, "air" and room tone for band-limited mics (--profile: a sound check's settings instead)
-  Podcast.cs        the Sound check window (N)     sound_check.py  compares the mics and chooses the settings
-  Review.cs         the take review card (sound verdict, waveform, playback)
-  Builder.cs        the Build the podcast window and the Make the video window
-  take_audio.ps1    pulls the sound out of a video take so the card can judge it
+  sound_check.py    compares the mics and chooses the settings (run by the Teleprompter's Sound check window)
   voice_chain.py    measures a voice and applies a profile: low cut, noise reduction, tone, de-esser, compressor, air
-  voice\            sound check results, one per mic (local, not in git)
   voice_blend.py    blends a second mic's top end into a podcast take
   pause_trim.py     tightens pauses and flags possible misspeaks (Whisper)     audacity_ctl.py  drives Audacity
-  Look.cs           the Look window (G)       grade_take.py  the look in Blender (also --serve for the window)
+  grade_take.py     the look in Blender (also --serve, for the Teleprompter's Look window)
   depth_take.py     depth per frame for the background blur (Depth Anything V2 Small, Apache-2.0)
   looks\            named looks (evening.json, office.json); _active.txt names the one Edit Take uses
   Tune Look.bat, tune_ui.py   the same sliders inside Blender's own window (fallback)
   fonts\            Geist Bold (SIL Open Font License)
-  settings.json     your position, size, font and choices (local, not in git; delete it to start fresh)
-  error.log         only appears if something goes wrong
+  editor_settings.json   your choices for the fix loop and the review (local, not in git; see EDIT AND REVIEW)
 
 WHISPER ENVIRONMENT (voice follow, subtitles, voice cleanup)
   A folder <tts> holding a Python venv with torch, transformers and scipy (<tts>\.venv\Scripts\python.exe) and
   the Whisper small.en model in <tts>\hf-cache. Found automatically in: settings.json "TtsDir", the
   TELEPROMPTER_TTS environment variable, or a "tts" folder here, beside this folder, or in the Blender project
-  beside it (on this machine: C:\Users\jscot\AI Projects\Blender\tts).
+  beside it.
 
 EDITING A TAKE (run from this folder)
   blender.exe -b --factory-startup -P edit_take.py -- --take take.mp4 --crop 318,180,1320 --srt take.srt [--burn]
@@ -211,18 +77,86 @@ AUDACITY (hand edits after a take; Claude can drive it)
   Mark what you want gone with labels (select, Ctrl+B) and ask Claude to cut the labelled parts, or just say the times.
   Audacity 4 has no scripting pipe yet, so it cannot be driven this way; keep it for your own use.
 
-FIRST-PASS EDIT (menu > Takes > Make the video from a take, or Edit Take.bat)
-  In the app: menu > Takes > Make the video from a take... (or the "Make the video" button on a video take's review
+FIRST-PASS EDIT (Edit Take.bat, or in the Teleprompter: menu > Takes > Make the video from a take)
+  In the Teleprompter: menu > Takes > Make the video from a take... (or the "Make the video" button on a video take's review
   card). Pick the take, tick wide (16:9), tall (9:16) or both, and whether to use your look, press Make the video.
   It shows each step in plain words, then: Watch the wide one / the tall one (on the strip's review card) and Open
   its folder. A take that already has a video offers Watch straight away. Same steps as the .bat below.
+
+  Drag a take (or several) onto Edit Take.bat. In the "edit" folder beside the takes folder you get:
+    <take>_16x9.mp4 + <take>_16x9.srt   YouTube (upload the .srt as subtitles)
+    <take>_9x16.mp4                     Shorts, Reels, TikTok (captions burned in, above the app's buttons)
+    <take>_edit.json                    the shot list (hand-editable), plus a .blend for each shape
+  What it does, in order (the studio, rebuilt Dec 4 after the first Declaration edit failed):
+  1. Words. Times the script's words (Whisper). Script lines you did not read (a title you skipped) get no
+     captions. <take>_notes.txt lists every place Whisper heard something other than the script: read it for
+     stumbles, then cut one with --cut.
+  2. The cut. Pauses are found in the sound itself. A pause a full second longer than natural is dead air and is
+     tightened (sentence 0.65 s, comma 0.40 s); a pause you hold on purpose stays. Starts a third of a second before
+     your first word, ends a second after your last with a short fade. Shots run 8 to 20 seconds and change size
+     only where a sentence ends or a cut needs hiding. A camera with a 4:3 picture is already enlarged to fill the
+     frame, so it gets wide and medium only (close would be mush).
+  3. Two cameras. You turn in the silence between two lines: that silence is cut out, so the first camera ends on
+     your last word and the second starts on your first. The second camera is matched to the main one BEFORE the
+     look (brightness and colour of your face, measured where you face each camera).
+     Lip sync (Dec 5): webcams record picture and sound out of step and nothing in the file says so (the Samsung
+     SlimFit's picture was 447 ms behind its sound). lip_sync.py measures it from your lips closing on words that
+     start with P, B or M, and the edit slides the picture to fit. A second camera whose mouth is too small to read
+     is measured against the main one by head movement (cam_sync.py). <take>_notes.txt says what was found.
+  4. The look. The background blur's focus follows the depth at your face, on each camera, so leaning in or sitting
+     further back never softens your face. Your whole head (hair, ears, glasses) is held at your face's depth so the
+     blur cannot eat your hair. Only the stretches each camera is used for are graded.
+  5. Sound. Clipped peaks are rebuilt, then -14 LUFS with a -1.5 dB limiter.
+  6. The check. qa_edit.py looks at the middle of every shot and both sides of every cut, reads the sound and the
+     captions, and writes <take>_16x9_QA.txt (PASS / WARN / FAIL with times) and <take>_16x9_QA.jpg (every shot and
+     every cut, failures boxed in red). It measures lip sync in the finished video (<take>_16x9_lips_cam1.jpg shows
+     the mouth around each word it used), face sharpness on each camera, speech with no caption, captions too fast
+     to read and dead air. The Make the video window shows the verdict. It cannot hear: listen once.
+  Everything each step printed is kept in edit\_build\<take>_log.txt, so a failed run can be read afterwards.
+  A 12-minute two-camera take takes about 45 minutes the first time (depth for the blur is the long part and is
+  kept); a rerun with a new look about 25.
+  Another look for one run: make_edit.py <take.mp4> --look evening
+  Keep an earlier edit to compare: make_edit.py <take.mp4> --out <a new folder>
+  A stumble: make_edit.py <take.mp4> --cut 45.6-51.1 (take seconds; the shot changes at the cut, and the words
+  inside the cut are taken out of the captions too).
+  A line read again later (a pickup): record just that line, then
+    make_edit.py <take.mp4> --pickup "312.45-317.40=<pickup.mp4>"
+  The take's seconds 312.45-317.40 are replaced by the same words from the pickup file. The words are found in it by
+  what it says (Whisper); to choose the stretch yourself add @seconds: "...=<pickup.mp4>@3.2-8.1". Put both ends in a
+  pause. The pickup gets the same look, its own lip sync, its level matched to the take around it, and is its own
+  shot (the size changes either side, like any cut). The check compares its face and sound with the take's.
+  The video to watch is copied to <project>\WATCH with a plain name (v7 WIDE (YouTube) - ..., v7 TALL (phone) - ...).
+  Leave every pause as recorded: --no-tighten. Change shots: edit <take>_edit.json, then run again with the same
+  options: it says "keeping the plan you changed by hand". With other options, --redo or a newer take a new plan is
+  made and yours is kept beside it as <take>_edit_by_hand_<time>.json.
+  A wrong take, look, --cut or --shapes stops at once with one sentence saying what to give instead.
+  When the check has warnings, the build ends with "CHECK THIS before you publish" and repeats them.
+  Other make_edit.py options: --no-grade (cut the take as recorded, no look), --shapes 16x9 or 9x16 (one shape
+  only), --cam2-tweak Name=value,... (look sliders for the second camera only), --cam2-lift 1.2 (second camera
+  brighter), --redo (find the face and the words again), --no-check (skip the check), --no-watch (no WATCH copy),
+  --plan-only (stop after the plan).
+  The check on its own: qa_edit.py <video.mp4> [--plan <take>_edit.json] [--keep]. It writes <video>_QA.txt, .jpg
+  and .json beside the video. Without --plan it checks only what the video itself shows, and says so. The
+  microphone line measures how far the sound drops at 8 kHz (a cliff there is a phone-quality microphone).
+  Files: make_edit.py (runs it all), plan_edit.py (cut and shot list), prep_take.py (frames + audio),
+  track_face.ps1 (Windows face detector), take_srt.py (word times, captions), lip_sync.py and cam_sync.py (picture
+  against sound), depth_take.py and focus_track.py (blur depth and focus), grade_take.py (the look), edit_take.py
+  (the render), qa_edit.py (the check), drop_args.py (lets the .bat files take a dragged path with an & in it).
+  The studio's roles (cut, colour, sound, words, quality) are written down as agents in .claude\agents\.
+
 
 EDIT, CHECK AND FIX BY ITSELF (Edit Take (auto fix).bat, or agent_edit.py)
   python agent_edit.py <take.mp4> [--rounds 3] [--from <an edit folder already built>] [-- <make_edit options>]
   Builds the wide video, runs the check, and tries the fixes a computer can make on its own (second camera
   brightness, lip sync, dead air cut inside silence only (where that would leave a too-short shot, the shot is
   carried through the cut with a 5 frame dissolve and no change of size), a too-short shot, a pickup's level). Each try is built in
-  its own folder (<edit>_r1, _r2 ...) and kept only if the check got better; a worse one is renamed _dropped. It
+  its own folder (<edit>_r1, _r2 ...) and kept only if the check got better; a worse one is renamed _dropped. A
+  dropped round that held several fixes is tried again in halves, so one bad fix does not cost the good ones
+  (these tries come on top of --rounds). An earlier round's files are not changed: graded pictures are copied,
+  the other working files are shared and checked after each build (a WARNING is printed if one changed).
+  Run it again on the same take and it uses <edit>_2, _3 ... and says so. --out <folder base> names the folders
+  yourself. agent_state.json in each round holds what was done, what was refused and the look's first values,
+  so --from never makes a fix twice. A fix that would change nothing is not listed as fixed. It
   never removes a word. The kept round gets the tall video, a WATCH copy and a REVIEW text: what was fixed, what
   was tried and dropped, what is left for a person.
   Edit Take (auto fix).bat never uses an AI, whatever the settings file says (it runs with --ai off): nothing
@@ -234,7 +168,8 @@ REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.
   The PC measures; the AI only judges. review_packet.py writes <edit>\review\round_N: facts.json (the check, every
   shot, cut and caption, levels, where speech and script differ), transcript.txt, house_rules.md, small pages of
   the check's picture sheet, and a brief per expert: showrunner, copy-editor, sound-engineer (text only),
-  picture-editor, colorist, qa (text and pictures). Each expert answers in a fixed form whose fixes come from a
+  picture-editor, colorist, qa (text and pictures). (By hand: review_packet.py make <edit folder>, and
+  review_packet.py check <round folder> says whether the findings files are valid.) Each expert answers in a fixed form whose fixes come from a
   list the editor knows.
     manual       sends nothing. Paste PASTE_<expert>.md into any chat app (Claude, ChatGPT, Copilot), save the
                  reply as findings_<expert>.json, then run again (Review Edit.bat: drag the folder on it again).
@@ -249,10 +184,15 @@ REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.
                  Tested against a stand-in server only: not yet run against the real services or a local model.
   A picture expert that cannot judge something from the small sheet marks it cannot_tell; the editor then sends
   the full-size frame at that second (six at most per expert) and asks once more. --no-full-frames turns that off.
-  It prints what will be sent and a token estimate first, asks y or n, and stops over --token-budget (--yes skips
+  It prints what will be sent and how much reading that is first (the full-size frames it might send later are
+  counted in), asks y or n, and stops over --token-budget (200000 unless you change it; --yes skips
   the question, for a run nobody is watching). The result is REVIEW.md:
-  what the editor can fix itself, what needs your yes (anything that changes words), what no software can fix.
-  house_rules.md (in the editor's folder, beside the takes folder, or in the edit folder) lists what you have
+  what the editor can fix itself, what needs your yes (anything that changes words), what no software can fix,
+  where the reviewers disagree (two different fixes for the same shot: neither is made), and what was set aside
+  because you already decided it (house rules). Only one review window opens per edit.
+  Other options: --round N, --shape 9x16, --model (Claude Code uses sonnet unless you name one), and for the
+  API providers a key file is also looked for in <your user folder>\.takeeditor\anthropic_key.txt / openai_key.txt.
+  house_rules.md (in the editor's folder, beside the takes folder, or in the edit folder; copy house_rules.example.md) lists what you have
   already decided, so reviewers do not raise it again.
   Rounds: each review is its own folder, review\round_1, round_2 ... It picks the folder itself: the newest one
   while that review is unfinished, a new one when it is finished or when the video or the edit has changed since
@@ -298,7 +238,7 @@ EDIT AND REVIEW IN ONE GO (Edit Take (with review).bat, or agent_edit.py --ai <p
   The example file names claude_code: copying it is not a yes, the question is still asked each run.
 
 HAND THE EDIT TO ANOTHER EDITOR (export_timeline.py)
-  python export_timeline.py <edit folder> [--shape 16x9] [--raw]
+  python export_timeline.py <edit folder> [--shape 16x9] [--raw] [--take <name>]
   Writes <edit>\handoff: the cut as Final Cut 7 XML (DaVinci Resolve, Premiere), OpenTimelineIO (Resolve,
   Kdenlive), an EDL (anything), the captions, and the voice as two WAVs (finished, and cut but untreated). --raw
   points at the camera files instead of the graded ones. Check the first shots' size and position after importing.
@@ -311,69 +251,18 @@ RENDER THE EDIT WITH FFMPEG INSTEAD OF BLENDER (ffmpeg_render.py)
   cut. It encodes on an NVIDIA card (NVENC) when there is one, else on the processor (--cpu forces that). --compare measures the result against
   Blender's video. Measured Dec 6 on an 11 minute edit: the same 19,774 frames, same loudness, no frame that
   differs to the eye; about 2.5 minutes on the card, about 11 on the processor (while another render was running).
-  Not in it yet: the look itself (it uses the graded files Blender made, or none with --raw), the 5 frame
-  dissolve of a carried shot (a plain cut here), and the tall video's captions are drawn by ffmpeg in a
-  similar style, not checked against Blender's. Planning and checking still need Blender.
+  The tall video's captions are drawn to match Blender's (same lines and size, within 6 pixels on the test take).
+  They come from the take's caption file; if there is none it says so. If the graphics card refuses partway, it
+  says so and carries on with the processor. Other options: --take <name>, --out <file>, --crf 18 (quality).
+  Not in it yet: the look itself (it uses the graded files Blender made, or none with --raw) and the 5 frame
+  dissolve of a carried shot (a plain cut here). Planning and checking still need Blender.
   ffmpeg: no signed Windows build exists; Gyan's 9.1 essentials build ran under Smart App Control on this PC.
   Put ffmpeg.exe in ..\TakeEditor_tools\ffmpeg\<any folder>\bin, or set TAKEEDITOR_FFMPEG, or have it on the path.
+  A TAKEEDITOR_FFMPEG that points at nothing stops the run and names the path.
 
-JUST TALK (no script)
-  With no script loaded, Record (or "Just talk, no script" on the welcome screen) starts a free take: the strip
-  shows the time and "press Stop when you are done". Takes are named talk_take_NN in Documents\Teleprompter\takes.
-  Make the video works on them too: with no script, the captions are what Whisper heard, saved as
+JUST TALK (a take with no script)
+  Make the video works on a take recorded with no script: the captions are what Whisper heard, saved as
   edit\<take>_transcript.txt. Correct that file by hand and make the video again to fix a caption.
-  The welcome screen also has "I am recording: a video / a podcast", the same switch as menu > Mode.
-
-  Drag a take (or several) onto Edit Take.bat. In the "edit" folder beside the takes folder you get:
-    <take>_16x9.mp4 + <take>_16x9.srt   YouTube (upload the .srt as subtitles)
-    <take>_9x16.mp4                     Shorts, Reels, TikTok (captions burned in, above the app's buttons)
-    <take>_edit.json                    the shot list (hand-editable), plus a .blend for each shape
-  What it does, in order (the studio, rebuilt Dec 4 after the first Declaration edit failed):
-  1. Words. Times the script's words (Whisper). Script lines you did not read (a title you skipped) get no
-     captions. <take>_notes.txt lists every place Whisper heard something other than the script: read it for
-     stumbles, then cut one with --cut.
-  2. The cut. Pauses are found in the sound itself. A pause a full second longer than natural is dead air and is
-     tightened (sentence 0.65 s, comma 0.40 s); a pause you hold on purpose stays. Starts a third of a second before
-     your first word, ends a second after your last with a short fade. Shots run 8 to 20 seconds and change size
-     only where a sentence ends or a cut needs hiding. A camera with a 4:3 picture is already enlarged to fill the
-     frame, so it gets wide and medium only (close would be mush).
-  3. Two cameras. You turn in the silence between two lines: that silence is cut out, so the first camera ends on
-     your last word and the second starts on your first. The second camera is matched to the main one BEFORE the
-     look (brightness and colour of your face, measured where you face each camera).
-     Lip sync (Dec 5): webcams record picture and sound out of step and nothing in the file says so (the Samsung
-     SlimFit's picture was 447 ms behind its sound). lip_sync.py measures it from your lips closing on words that
-     start with P, B or M, and the edit slides the picture to fit. A second camera whose mouth is too small to read
-     is measured against the main one by head movement (cam_sync.py). <take>_notes.txt says what was found.
-  4. The look. The background blur's focus follows the depth at your face, on each camera, so leaning in or sitting
-     further back never softens your face. Your whole head (hair, ears, glasses) is held at your face's depth so the
-     blur cannot eat your hair. Only the stretches each camera is used for are graded.
-  5. Sound. Clipped peaks are rebuilt, then -14 LUFS with a -1.5 dB limiter.
-  6. The check. qa_edit.py looks at the middle of every shot and both sides of every cut, reads the sound and the
-     captions, and writes <take>_16x9_QA.txt (PASS / WARN / FAIL with times) and <take>_16x9_QA.jpg (every shot and
-     every cut, failures boxed in red). It measures lip sync in the finished video (<take>_16x9_lips_cam1.jpg shows
-     the mouth around each word it used), face sharpness on each camera, speech with no caption, captions too fast
-     to read and dead air. The Make the video window shows the verdict. It cannot hear: listen once.
-  Everything each step printed is kept in edit\_build\<take>_log.txt, so a failed run can be read afterwards.
-  A 12-minute two-camera take takes about 45 minutes the first time (depth for the blur is the long part and is
-  kept); a rerun with a new look about 25.
-  Another look for one run: make_edit.py <take.mp4> --look evening
-  Keep an earlier edit to compare: make_edit.py <take.mp4> --out <a new folder>
-  A stumble: make_edit.py <take.mp4> --cut 45.6-51.1 (take seconds; the shot changes at the cut, and the words
-  inside the cut are taken out of the captions too).
-  A line read again later (a pickup): record just that line, then
-    make_edit.py <take.mp4> --pickup "312.45-317.40=<pickup.mp4>"
-  The take's seconds 312.45-317.40 are replaced by the same words from the pickup file. The words are found in it by
-  what it says (Whisper); to choose the stretch yourself add @seconds: "...=<pickup.mp4>@3.2-8.1". Put both ends in a
-  pause. The pickup gets the same look, its own lip sync, its level matched to the take around it, and is its own
-  shot (the size changes either side, like any cut). The check compares its face and sound with the take's.
-  The video to watch is copied to <project>\WATCH with a plain name (v7 WIDE (YouTube) - ..., v7 TALL (phone) - ...).
-  Leave every pause as recorded: --no-tighten. Change shots: edit <take>_edit.json, then run again.
-  Files: make_edit.py (runs it all), plan_edit.py (cut and shot list), prep_take.py (frames + audio),
-  track_face.ps1 (Windows face detector), take_srt.py (word times, captions), lip_sync.py and cam_sync.py (picture
-  against sound), depth_take.py and focus_track.py (blur depth and focus), grade_take.py (the look), edit_take.py
-  (the render), qa_edit.py (the check).
-  The studio's roles (cut, colour, sound, words, quality) are written down as agents in .claude\agents\.
-
 
 PODCAST (audio only)
   Sound check first (N, or right-click > Sound check): sit where you will record, stay quiet for 3 seconds, then read
@@ -402,7 +291,7 @@ PODCAST (audio only)
   Switch it off or on later: menu > Sound > Blend. For one build only: add --no-blend in Make Podcast.bat.
   If you run a sound check again, the blend needs both mics ticked there.
   Music: drop music files onto Make Podcast.bat together with the takes. A file named music... is a piece the
-  listener hears on its own: it plays after part 1 (up to --music-len seconds, 10 minutes unless you change it), fading in over 1 s and out over 4 s, and
+  listener hears on its own: it plays after part 1 (up to --music-len seconds: Make Podcast.bat sets 600, ten minutes; edit_podcast.py on its own uses 120), fading in over 1 s and out over 4 s, and
   part 2 comes back in under the end of the fade. A file named bed... plays quietly under your voice, looped.
   Change it on the MUSIC line in Make Podcast.bat: --music-after 2 (after which part), --music-start 30 and
   --music-len 90 (which stretch, seconds), --music-db -2 (level against the voice), --bed-db -24 (how far under
