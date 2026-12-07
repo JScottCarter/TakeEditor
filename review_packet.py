@@ -138,6 +138,36 @@ if os.path.exists(notes):
     for ln in open(notes, encoding="utf-8"):
         m = re.match(r'\s+([\d.]+)\s+script "(.*)"\s+->\s+heard "(.*)"', ln)
         if m: diffs.append({"t": round(et(float(m.group(1))), 2), "script": m.group(2), "heard_by_whisper": m.group(3)})
+# A second, literal hearing (wav2vec2: the sounds as made, no tidying) where Whisper and the script differ. Whisper drops
+# or loops whole phrases; most of those places were said as written, and without this the experts ask a person to
+# listen to every one (Dec 6). Runs on this PC, kept beside the edit, costs no tokens.
+lit_note = "no literal check was made"
+if diffs and voice and os.path.exists(voice):
+    lj = os.path.join(edit, "_build", name + "_literal.json"); lw = None
+    if os.path.exists(lj) and os.path.getmtime(lj) >= os.path.getmtime(voice): lw = json.load(open(lj))
+    else:
+        try:
+            sys.path.insert(0, HERE if "HERE" in globals() else os.path.dirname(os.path.abspath(__file__)))
+            from literal_words import literal_words
+            print("PACKET listening for the literal words (once per edit)...", flush=True)
+            lw = [[round(float(t0), 2), round(float(t1), 2), str(w_)] for t0, t1, w_ in literal_words(x, fs)]
+            json.dump(lw, open(lj, "w"))
+        except Exception as e_: lit_note = "the literal check could not run (%s)" % str(e_).splitlines()[0][:100]
+    if lw is not None:
+        import difflib
+        nrm = lambda t: re.sub(r"[^a-z']", "", t.lower())
+        for d in diffs:
+            want = [nrm(w_) for w_ in d["script"].split() if nrm(w_)]
+            got = [w_ for t0, t1, w_ in lw if d["t"] - 1.0 <= t0 <= d["t"] + max(4.0, 0.6 * len(want)) + 1.0]
+            d["heard_by_literal_model"] = " ".join(got)
+            gn = [nrm(w_) for w_ in got]; k = 0; hit = 0
+            for w_ in want:                               # the script's words, in order, each close to a literal word (its spelling is rough)
+                j = next((j for j in range(k, len(gn)) if difflib.SequenceMatcher(None, w_, gn[j]).ratio() >= 0.72), None)
+                if j is not None: hit += 1; k = j + 1
+            d["said_as_scripted"] = (hit >= len(want) - (1 if len(want) >= 5 else 0)) if want and "(nothing)" not in d["script"] else None
+        lit_note = ("heard_by_literal_model is a second model that writes the sounds as made, roughly spelled. said_as_scripted true means it heard the "
+                    "script's words in order there: treat that place as fine and do not raise it. false means both models doubt it: that is worth a finding. null means Whisper heard extra words the script does not have: read the literal words to see whether something was said twice. "
+                    "The literal model spells roughly, so a slip inside one word (a wrong ending) can still read true")
 look = {}
 for g in glob.glob(os.path.join(edit, base + "_graded_*.mp4.json")):
     try: look = json.load(open(g, encoding="utf-8")).get("look", {})
@@ -148,7 +178,7 @@ facts = {"video": name + ".mp4", "length_seconds": round(Q.get("length", 0), 1),
          "lip_sync": pl.get("sync", []), "shots": shots, "cuts": cuts,
          "pickups": [{"t0": s["t0"], "t1": s["t1"]} for s in shots if s["source"] == "pickup"],
          "captions": caps, "script_vs_speech": diffs,
-         "script_vs_speech_note": "Whisper's hearing is imperfect: a difference is a place to doubt, not a proven mistake",
+         "script_vs_speech_note": "Whisper's hearing is imperfect: a difference is a place to doubt, not a proven mistake. " + lit_note,
          "look_sliders": look, "second_camera": {k: pl["cam2"][k] for k in ("gain", "sat", "spans_from") if k in pl.get("cam2", {})} if pl.get("cam2") else None}
 json.dump(facts, open(os.path.join(out, "facts.json"), "w", encoding="utf-8"), indent=1)
 open(os.path.join(out, "transcript.txt"), "w", encoding="utf-8").write(
