@@ -86,6 +86,13 @@ base = os.path.splitext(os.path.basename(take))[0]
 project = os.path.dirname(os.path.dirname(take))
 out = os.path.abspath(a.out or os.path.join(project, "edit_auto"))
 shapes = a.shapes.split(",")
+try:
+    import render_common as _rc
+    _sz = _rc.video_size(a.take) if "--force-wide" not in extra else None
+except Exception: _sz = None
+if _sz and _sz[1] > _sz[0] * 1.15 and "16x9" in shapes:        # make_edit.py makes no wide video from an upright take
+    shapes = [s_ for s_ in shapes if s_ != "16x9"] or ["9x16"]
+    print("AGENT this take is upright (%d x %d), so there is no wide video: the tall one is made, checked and fixed." % _sz, flush=True)
 first = shapes[0]
 if not os.path.isfile(take): sys.exit("AGENT there is no take at %s. Nothing was done." % take)
 if a.rounds < 0: sys.exit("AGENT --rounds must be 0 or more. Nothing was done.")

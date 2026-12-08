@@ -316,7 +316,7 @@ namespace TakeEditorApp
                 makeBtn.IsEnabled = false; ShowResults(false); return;
             }
             makeBtn.IsEnabled = python != null;
-            takeNote.Text = take;
+            takeNote.Text = take + (Regex.IsMatch(System.IO.Path.GetFileName(take), @"_take_\d+") ? "" : "\nNot recorded with the Teleprompter, so it is treated as a finished recording: its picture and sound are kept as they came. No look is put on it unless you pick one by name, and your microphone's settings are not used. An upright video gets the tall shape only.");
             resultDir = FindResult();
             bool has = resultDir != null && File.Exists(Out("_16x9"));
             ShowResults(resultDir != null);

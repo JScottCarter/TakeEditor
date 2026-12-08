@@ -40,6 +40,20 @@ def font_widths(path):
     return lambda ch: aw[min(gid.get(ord(ch), 0), nh - 1)] / upm
 
 
+def video_size(path):
+    """(width, height) as shown (a phone's rotation counted), or None when ffprobe is not here or cannot read it"""
+    import subprocess
+    try:
+        fp = find_ffmpeg("ffprobe")
+        if not fp: return None
+        r = subprocess.run([fp, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:stream_side_data=rotation", "-of", "json", path],
+                           capture_output=True, text=True, timeout=60)
+        st = json.loads(r.stdout)["streams"][0]; w, h = int(st["width"]), int(st["height"])
+        rot = next((abs(int(float(d["rotation"]))) for d in st.get("side_data_list", []) if "rotation" in d), 0)
+        return (h, w) if rot in (90, 270) else (w, h)
+    except Exception: return None
+
+
 def find_ffmpeg(exe, tag="FFMPEG"):
     env = os.environ.get("TAKEEDITOR_" + exe.upper(), "").strip().strip('"')
     if env and not os.path.isfile(env):     # a path somebody set and got wrong is said, not skipped for another ffmpeg

@@ -185,6 +185,10 @@ if plan and shots:
     Q["sync"] = [[c_, l_, n_, d_] for c_, l_, n_, d_ in sync]
     for cam, late, n, depth in sync:
         if late is None: say("WARN", "lip sync on camera %d could not be measured (%d words, clarity %.1f): watch it" % (cam, n, depth))
+        elif abs(late) > 0.07 and not __import__("re").search(r"_take_\d+", os.path.basename(plan.get("take", "_take_0"))):
+            # a finished recording from somewhere else: its sync is its maker's. A dozen words is thin evidence to move it on.
+            say("WARN", "the lips measure %+.0f ms %s the sound (%d words). This take was not recorded here, so nothing was moved: "
+                "watch a word that starts with P or B, and say if it is off" % (late * 1000, "behind" if late > 0 else "ahead of", n))
         else: say("FAIL" if abs(late) > 0.12 else "WARN" if abs(late) > 0.07 else "PASS",
                   "lip sync camera %d: picture %+.0f ms %s the sound (%d words; over 70 ms shows)" % (cam, late * 1000, "behind" if late > 0 else "ahead of", n))
     for l in plan.get("sync", []): say("INFO", "as recorded, " + l)
@@ -356,9 +360,9 @@ if len(x) > FS:
         dens = lambda f0_, f1_: 10 * np.log10(sp[(fq >= f0_) & (fq < f1_)].sum() / (f1_ - f0_) + 1e-20)
         cliff = dens(6000, 7500) - dens(8500, 11000)
         Q["mic_cliff"] = float(cliff)
-        say("WARN" if cliff > 28 else "PASS", "the voice stops at 8 kHz (%.0f dB drop there): a phone-quality microphone (Bluetooth earbuds or the webcam's own mic). "
-            "No processing brings that back; the Sony headset on a cable or the laptop's microphone array records more" % cliff if cliff > 28
-            else "the microphone records the full voice (%.0f dB drop at 8 kHz; over 28 is a phone-quality microphone)" % cliff)
+        say("WARN" if cliff > 28 else "PASS", "the sound has almost nothing above 8 kHz (%.0f dB drop there): the top of the voice is missing from the recording itself, "
+            "so it is a little less crisp. This is a fact about the file, whatever made it; no processing brings that part back" % cliff if cliff > 28
+            else "the sound carries the full voice (%.0f dB drop at 8 kHz; over 28 means the top of the voice is missing)" % cliff)
 
 # ---- captions
 srt = os.path.join(folder, name + ".srt")

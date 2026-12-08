@@ -47,8 +47,11 @@ ap.add_argument("--redo", action="store_true", help="make the plan's steps again
 ap.add_argument("--out", help="the edit folder (default: <takes>\\..\\edit). A new folder keeps an earlier edit to compare with")
 ap.add_argument("--no-tighten", action="store_true", help="leave every pause as recorded")
 ap.add_argument("--no-check", action="store_true", help="skip the quality check at the end")
+ap.add_argument("--source", choices=["auto", "teleprompter", "outside"], default="auto", help="where the take comes from. teleprompter: recorded here, so the look, the Sound check's settings for your microphone and the lip sync correction apply. outside: a finished recording from somewhere else (a studio, a phone, another program): no look unless --look names one, no microphone settings, lip sync left alone. auto (default): outside when the file name has no _take_NN in it")
+ap.add_argument("--force-wide", action="store_true", help="make the wide video from an upright take anyway (it keeps only a strip across the middle)")
 ap.add_argument("--deep-clean", action="store_true", help="a noisy room: take the room noise out of the voice with DeepFilterNet (needs deep-filter.exe in ..\\TakeEditor_tools\\deepfilter)")
 a = ap.parse_args()
+LOOK_GIVEN = bool(a.look)
 if not a.look: a.look = active_look()
 elif not os.path.isfile(a.look): a.look = os.path.join(HERE, "looks", a.look + ("" if a.look.endswith(".json") else ".json"))
 lookname = os.path.splitext(os.path.basename(a.look))[0]
@@ -68,6 +71,15 @@ for part in (a.cut.split(",") if a.cut else []):
         sys.exit('--cut: "%s" is not a stretch of the take. Give seconds from-to, for example --cut 45.6-51.1 (several: 45.6-51.1,70.2-71.0).' % part.strip())
 if len(a.takes) > 1 and (a.cut or a.pickup):
     sys.exit("--cut and --pickup belong to one take: its seconds mean nothing in another. Run one take at a time with them.")
+# A take the Teleprompter did not record is a finished recording from somewhere else. Nothing is known about its room,
+# camera or microphone, so nothing made for this PC's camera and microphone is put on it (Dec 7: a studio video got the
+# webcam's look, the headset's EQ and a lip sync shift, and came out worse than it went in).
+OUTSIDE = a.source == "outside" or (a.source == "auto" and all(not re.search(r"_take_\d+", os.path.basename(t_)) for t_ in a.takes))
+if OUTSIDE:
+    print("SOURCE not recorded with the Teleprompter (no _take_NN in the name): treated as a finished recording from somewhere else.", flush=True)
+    print("SOURCE   your microphone's Sound check settings are not applied, and the lip sync is left as it is.", flush=True)
+    if not LOOK_GIVEN and not a.no_grade:
+        a.no_grade = True; print("SOURCE   no look is applied: the picture stays as it came. Pick a look by name to add one.", flush=True)
 if not a.no_grade:
     if not os.path.isfile(a.look):
         try: names = sorted(os.path.splitext(f)[0] for f in os.listdir(os.path.join(HERE, "looks")) if f.endswith(".json"))
@@ -193,12 +205,18 @@ for take in a.takes:
     if a.late_add: cmd += ["--late-add=" + a.late_add]
     if a.shot_fix: cmd += ["--shot-fix=" + a.shot_fix]
     if a.join: cmd += ["--join=" + a.join]
+    if OUTSIDE: cmd += ["--no-sync"]
     if len(a.takes) == 1:
         for p_ in a.pickup: cmd += ["--pickup", p_]
     run(cmd)
     plan = os.path.join(edit, base + "_edit.json")
     pl = json.load(open(plan, encoding="utf-8"))
     if a.plan_only: continue
+    shapes_ = a.shapes.split(","); size_ = pl.get("size") or [0, 0]
+    if size_[1] > size_[0] * 1.15 and "16x9" in shapes_ and not a.force_wide:
+        # an upright picture in a wide frame keeps a strip across the face and loses the rest (seen Dec 7: forehead and chin cut off)
+        shapes_ = [s_ for s_ in shapes_ if s_ != "16x9"] or ["9x16"]
+        print("SHAPE this take is upright (%d x %d). A wide video would keep only a strip across the middle and cut off the head, so the wide one is not made; the tall one is." % tuple(size_), flush=True)
     blur = look.get("Background Blur", 0) > 0
     minutes = lambda secs: "about %d min" % max(1, round(secs / 60.0))     # callers pass render seconds (about 14 frames a second here)
 
@@ -285,7 +303,7 @@ for take in a.takes:
         pick_pics.append(pic)
 
     made = []
-    for shape in a.shapes.split(","):
+    for shape in shapes_:
         print("EDIT %s..." % shape, flush=True)
         cmd = [os.path.join(HERE, "edit_take.py"), "--", "--take", take, "--plan", plan, "--shape", shape, "--out", edit]
         if picture: cmd += ["--picture", picture]
@@ -299,7 +317,7 @@ for take in a.takes:
         if shape == "9x16": cmd += ["--burn"]
         # the Sound check's settings for this mic and room (EQ, compression, air), saved beside the takes
         if a.deep_clean: cmd += ["--deep-clean"]        # a noisy room: DeepFilterNet first, then the usual clean-up
-        elif os.path.exists(os.path.join(os.path.dirname(take), "voice_profile.json")): cmd += ["--clean"]
+        elif not OUTSIDE and os.path.exists(os.path.join(os.path.dirname(take), "voice_profile.json")): cmd += ["--clean"]
         run(blend(*cmd))
         made.append(os.path.join(edit, base + "_" + shape + ".mp4"))
     if not a.no_check:

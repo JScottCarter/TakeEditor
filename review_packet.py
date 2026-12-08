@@ -220,6 +220,20 @@ facts = {"video": name + ".mp4", "length_seconds": round(Q.get("length", 0), 1),
          "captions": caps, "script_vs_speech": diffs,
          "script_vs_speech_note": "Whisper's hearing is imperfect: a difference is a place to doubt, not a proven mistake. " + lit_note,
          "look_sliders": look, "second_camera": dict({k: pl["cam2"][k] for k in ("gain", "sat", "spans_from") if k in pl.get("cam2", {})}, tweak=c2tw) if pl.get("cam2") else None}
+# What is known about the source, and what the editor did to it: a reviewer must not guess at the room or the gear, and
+# must be able to tell a fault the edit caused from one that was in the recording.
+_here = bool(re.search(r"_take_\d+", base))
+facts["source"] = {
+    "recorded_with_the_teleprompter_on_the_owners_pc": _here,
+    "about": ("Recorded on the owner's PC with its camera and microphone." if _here else
+              "A finished recording from somewhere else (for example a studio, a phone or another program). Nothing is known about its room, camera, "
+              "microphone or lighting, and it may already have been graded and mastered."),
+    "picture_size": pl.get("size"), "finished_frame": S["frame"] if S else None,
+    "what_the_editor_did": {
+        "look_applied": bool(look) or bool(glob.glob(os.path.join(edit, base + "_graded*.mp4"))),
+        "sound_settings_for_the_owners_microphone_applied": os.path.exists(os.path.join(edit, "_build", name + "_voice_clean.wav")),
+        "picture_moved_against_the_sound_seconds": pl.get("picture_late", 0.0),
+        "pieces_cut_out": len(pl.get("cuts", [])), "shots": len(pl.get("shots", []))}}
 if SL:
     facts["second_look"] = {"note": "This is a second look after fixes. shots, cuts, captions and script_vs_speech hold only the 20 seconds each side of a change; "
                                     "the check lines cover the whole video. Times in already_raised are from the cut before the fixes and may have moved a second or two.",
@@ -266,7 +280,12 @@ for role, fname, tier in ROLES:
             "You have:\n%s%s\n\n## House rules\n%s\n\n## What to send back\nOnly a JSON object, nothing before or after it, in this shape:\n%s\n\n"
             "Rules for it:\n- Times are seconds in the finished video.\n- One finding per fault. No praise. Nothing the house rules settle.\n"
             "- action.type must be one of the editor's actions, with its fields:\n%s\n- Use \"none\" when no listed action fixes it, and say what would in \"what\".\n"
-            "- Mark source_limit true when the camera, the room or the read is the cause and software cannot fix it.\n"
+            "- Mark source_limit true when the recording itself is the cause and software cannot fix it.\n"
+            "- You know nothing about where or how this was recorded (the room, the camera, the microphone, the lights) beyond what facts.json says under source. "
+            "Do not guess at equipment or surroundings, and give no advice about them.\n"
+            "- facts.json holds the check's own lines (PASS, WARN, FAIL). The owner has read them. Do not hand one back as a finding: raise it only when you add "
+            "what to do about it in this edit.\n"
+            "- Ask of every fault: did the edit cause it, or was it in the recording? facts.json under source says what the editor did to the picture and the sound.\n"
             "- A finding the house rules settle is set aside and wastes the owner's time: leave it out.\n"
             "- Save your reply as findings_%s.json in this folder.\n") % (
                 role_text(fname), " and still frames" if tier == "pictures" and pages else " only", "\n".join("- " + h for h in has),

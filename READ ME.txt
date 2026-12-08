@@ -31,6 +31,16 @@ The editor for teleprompter takes: the first-pass video edit (make_edit.py, Edit
 loop, the review by experts, the looks, the voice tools and the podcast builder. It sits in a folder named
 TakeEditor beside the Teleprompter folder and uses the same Blender and tts folders (found beside it).
 
+A VIDEO FROM SOMEWHERE ELSE (a studio, a phone, another program)
+  A file without _take_NN in its name was not recorded by the Teleprompter. It is treated as a finished recording:
+  no look is put on it (unless you pick one by name), the Sound check's settings for your microphone are not used,
+  and the lip sync is not moved (the check says what it measured and leaves it to you). An upright video gets the
+  tall shape only: a wide one would keep a strip across the face. The reviewers are told the same (facts.json,
+  "source"), and told not to guess at the room or the equipment. The level is still brought to -14 LUFS.
+  make_edit.py --source teleprompter / outside overrides the guess; --force-wide makes the wide one anyway.
+  Why: on Dec 7 a studio video got the webcam look, the headset's EQ and a 120 ms lip sync shift, lost its chin in
+  the wide shape, and the review advised a better microphone.
+
 RECORDING IS THE TELEPROMPTER'S JOB
   The strip under the camera, recording, the light check, the Sound check window, the Look window, the Make the
   video window and the Build the podcast window are all the Teleprompter (..\Teleprompter\READ ME.txt). Those
