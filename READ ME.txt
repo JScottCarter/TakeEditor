@@ -5,18 +5,27 @@ THE WINDOW (the easy way: nothing to drag, nothing to type)
   Double-click "Take Editor" on the desktop (or "Take Editor.bat" in this folder). In the window:
     1. Take: pick one from the list. It shows every video take in Documents\Teleprompter, newest first.
        "Choose a file..." is for a take kept somewhere else.
-    2. What to do: Make the video / Make it, then fix what this PC can fix by itself /
-       Make it, fix it, then have my AI review it. The last one shows a Yes / No box saying what would be sent
-       before anything is made, and nothing is sent on No.
+    2. What to do, four choices:
+         Make the video                      cuts, look, sound, captions and the check, on this PC
+         Review the video (AI) for issues    your AI lists the issues of the finished video; the video is not
+                                             changed. Its window shows what would be sent, with Send and Don't send
+         Fix it on this PC with the AI's suggestions
+                                             makes the review's fixes and the ones this PC finds itself, in a new
+                                             folder. What would change your words is asked first, with tick boxes.
+                                             With no review yet it makes only the PC's own fixes, and says so
+         Make it, fix it, then review it     all three in one go. A Yes / No box says what would be sent before
+                                             anything is made; nothing is sent on No
+       The second and third need a finished wide video and are greyed out until there is one.
     3. Tick Wide, Tall or both. Pick the look (yours, another one, or none). Tick "Noisy room" for a fan or traffic.
     4. Press "Make the video". The line above the button says what it is doing and for how long. "Stop" stops it.
     5. When it is done: Watch the wide one, Watch the tall one, Open its folder, What the check found,
-       What was fixed, Review this edit with my AI (its own window, with Send and Don't send),
+       What the review found, What was fixed,
        Send it to another editor (writes the timeline for Resolve, Premiere, Final Cut, Kdenlive or Shotcut).
   A take that already has a video shows the Watch buttons straight away.
   It is TakeEditor.cs, compiled in memory by TakeEditor.ps1 each time it starts (no .exe). It runs the same programs
   as the .bat files described below, which all still work. What it remembers (the last take and ticks) is in
-  %LOCALAPPDATA%\TakeEditor\window.txt. Not in the window yet: the podcast (in the Teleprompter: menu > Build the
+  %LOCALAPPDATA%\TakeEditor\window.txt. It notes what each video was made with in <edit>\window_options.txt, so a
+  fix builds the same video. Not in the window yet: the podcast (in the Teleprompter: menu > Build the
   podcast), tuning a look (Teleprompter: menu > Picture > Look), pickups and hand-made cuts (command line).
 The editor for teleprompter takes: the first-pass video edit (make_edit.py, Edit Take.bat), the check, the fix
 loop, the review by experts, the looks, the voice tools and the podcast builder. It sits in a folder named

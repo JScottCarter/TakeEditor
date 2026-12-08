@@ -39,11 +39,11 @@ namespace TakeEditorApp
 
         readonly string here, python, deepFilter, stateFile; readonly Dictionary<string, string> test = new Dictionary<string, string>();
         readonly Dictionary<string, string> state = new Dictionary<string, string>();
-        ComboBox takeBox, lookBox; RadioButton modeMake, modeFix, modeAi; CheckBox wideBox, tallBox, deepBox, pausesBox;
+        ComboBox takeBox, lookBox; RadioButton modeMake, modeReview, modeFix, modeAll; TextBlock fixNote; CheckBox wideBox, tallBox, deepBox, pausesBox;
         TextBlock status, takeNote; ProgressBar bar; TextBox log; WrapPanel results;
-        Button makeBtn, stopBtn, wideBtn, tallBtn, folderBtn, checkBtn, fixedBtn, reviewBtn, exportBtn;
+        Button makeBtn, stopBtn, wideBtn, tallBtn, folderBtn, checkBtn, fixedBtn, notesBtn, exportBtn;
         Process proc, reviewProc; readonly StringBuilder output = new StringBuilder(); readonly List<string> aiLines = new List<string>();
-        string take, resultDir, lastStep = "", stepText = "", runMode = ""; int stepN, stepCount; bool finished, stopped; DateTime began;
+        string take, resultDir, lastStep = "", stepText = "", runMode = "", madeShapes = "", madeExtra = ""; int stepN, stepCount; bool finished, stopped; DateTime began;
         System.Windows.Threading.DispatcherTimer clock;
 
         public EditorWindow(string here, string testSpec)
@@ -74,10 +74,12 @@ namespace TakeEditorApp
 
             // ---- what to do
             root.Children.Add(Label("What to do"));
-            modeMake = Radio("Make the video", "The quickest. Cuts, look, sound, captions and a quality check.");
-            modeFix = Radio("Make it, then fix what this PC can fix by itself", "Long pauses, shots that are too short, cameras that differ in brightness, lip sync. Builds it again after each fix and keeps the better one. No AI. Takes longer.");
-            modeAi = Radio("Make it, fix it, then have my AI review it", "As above, then your own AI reads the captions and the measurements and asks for fixes. It asks you before anything is sent, and before any word is changed.");
-            string m = Get("mode", "make"); (m == "ai" ? modeAi : m == "fix" ? modeFix : modeMake).IsChecked = true;
+            modeMake = Radio("Make the video", "Cuts, look, sound, captions and a quality check, all on this PC.");
+            modeReview = Radio("Review the video (AI) for issues", "Your own AI reads the captions and the measurements of the finished video and lists the issues. The video is not changed. A window shows what would be sent and asks first.");
+            modeFix = Radio("Fix it on this PC with the AI's suggestions", "");
+            fixNote = (TextBlock)((StackPanel)modeFix.Content).Children[1];
+            modeAll = Radio("Make it, fix it, then review it", "All three in one go, to leave running. It asks once, before it starts, whether your AI may be sent the review. It asks again before any word is changed.");
+            string m = Get("mode", "make"); (m == "all" || m == "ai" ? modeAll : m == "fix" ? modeFix : m == "review" ? modeReview : modeMake).IsChecked = true;
 
             // ---- options
             var cols = new Grid { Margin = new Thickness(0, 12, 0, 0) };
@@ -99,7 +101,7 @@ namespace TakeEditorApp
                                           : "Not available: deep-filter.exe is not in the TakeEditor_tools\\deepfilter folder." });
             pausesBox = Check("Leave every pause as I recorded it", Get("pauses", "0") == "1");
             right.Children.Add(pausesBox);
-            root.Children.Add(modeMake); root.Children.Add(modeFix); root.Children.Add(modeAi);
+            root.Children.Add(modeMake); root.Children.Add(modeReview); root.Children.Add(modeFix); root.Children.Add(modeAll);
             root.Children.Add(cols);
 
             // ---- go, progress, results
@@ -114,11 +116,10 @@ namespace TakeEditorApp
             folderBtn = Btn("Open its folder", false, OpenFolder);
             checkBtn = Btn("What the check found", false, () => OpenText(Out("_16x9", "_QA.txt"), Out("_9x16", "_QA.txt")));
             fixedBtn = Btn("What was fixed", false, OpenFixed);
-            reviewBtn = Btn("Review this edit with my AI", false, ReviewEdit);
-            reviewBtn.ToolTip = "Your own AI reads the measurements of this edit and lists what to fix. Its window asks before anything is sent.";
+            notesBtn = Btn("What the review found", false, OpenNotes);
             exportBtn = Btn("Send it to another editor", false, Export);
             exportBtn.ToolTip = "Writes the cut as a timeline for DaVinci Resolve, Premiere, Final Cut, Kdenlive or Shotcut, with the sound as WAV files.";
-            foreach (var b in new[] { wideBtn, tallBtn, folderBtn, checkBtn, fixedBtn, reviewBtn, exportBtn }) results.Children.Add(b);
+            foreach (var b in new[] { wideBtn, tallBtn, folderBtn, checkBtn, notesBtn, fixedBtn, exportBtn }) results.Children.Add(b);
             root.Children.Add(results);
             log = new TextBox { IsReadOnly = true, Background = Panel, Foreground = Dim, BorderThickness = new Thickness(0), FontFamily = new FontFamily("Consolas"), FontSize = 12,
                 Height = 150, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.NoWrap,
@@ -128,7 +129,7 @@ namespace TakeEditorApp
 
             FillTakes(test.ContainsKey("take") ? test["take"] : Get("take", ""));
             takeBox.SelectionChanged += (s, e) => ShowExisting();
-            foreach (var r in new[] { modeMake, modeFix, modeAi }) r.Checked += (s, e) => ShowExisting();
+            foreach (var r in new[] { modeMake, modeReview, modeFix, modeAll }) r.Checked += (s, e) => ShowExisting();
             Closing += (s, e) =>
             {
                 if (Running() && test.Count == 0)
@@ -162,6 +163,39 @@ namespace TakeEditorApp
         }
         static string Q(string s) { return "\"" + s.TrimEnd('\\') + "\""; }
         bool Running() { return proc != null && !proc.HasExited; }
+        bool Reviewing() { return reviewProc != null && !reviewProc.HasExited; }
+        string Mode() { return modeAll.IsChecked == true ? "all" : modeFix.IsChecked == true ? "fix" : modeReview.IsChecked == true ? "review" : "make"; }
+
+        // The newest review of this edit that has answers: <edit>\review\round_N\findings.json
+        string ReviewRound()
+        {
+            try
+            {
+                string r = System.IO.Path.Combine(resultDir ?? "?", "review"); if (!Directory.Exists(r)) return null;
+                return Directory.GetDirectories(r, "round_*").Where(d => File.Exists(System.IO.Path.Combine(d, "findings.json")))
+                    .OrderByDescending(d => { int n; return int.TryParse(System.IO.Path.GetFileName(d).Substring(6), out n) ? n : 0; }).FirstOrDefault();
+            }
+            catch { return null; }
+        }
+        // what the window made this edit with (look, noise, pauses, shapes), so "Fix it" builds the same video
+        string OptionsFile(string dir) { return System.IO.Path.Combine(dir ?? "?", "window_options.txt"); }
+        string[] SavedOptions() { try { var l = File.ReadAllLines(OptionsFile(resultDir), Encoding.UTF8); if (l.Length >= 2) return l; } catch { } return null; }
+        string askedRound = "";
+        string ReviewStamp() { try { string r = ReviewRound(); return r == null ? "" : r + File.GetLastWriteTimeUtc(System.IO.Path.Combine(r, "findings.json")).Ticks; } catch { return ""; } }
+        static bool NeedsYes(string round)
+        {
+            try
+            {
+                if (File.Exists(System.IO.Path.Combine(round, "decisions.json"))) return false;
+                return Regex.IsMatch(File.ReadAllText(System.IO.Path.Combine(round, "findings.json"), Encoding.UTF8), "\"group\"\\s*:\\s*\"yes\"");
+            }
+            catch { return false; }
+        }
+        void OpenNotes()
+        {
+            string r = ReviewRound(); if (r == null) return;
+            foreach (string n in new[] { "REVIEW.md", "findings.md", "findings.json" }) { string f = System.IO.Path.Combine(r, n); if (File.Exists(f)) { OpenText(f); return; } }
+        }
 
         string FindPython()
         {
@@ -194,7 +228,7 @@ namespace TakeEditorApp
             if (test.Count > 0) return;
             try
             {
-                state["mode"] = modeAi.IsChecked == true ? "ai" : modeFix.IsChecked == true ? "fix" : "make";
+                state["mode"] = Mode();
                 state["wide"] = wideBox.IsChecked == true ? "1" : "0"; state["tall"] = tallBox.IsChecked == true ? "1" : "0";
                 state["deep"] = deepBox.IsChecked == true ? "1" : "0"; state["pauses"] = pausesBox.IsChecked == true ? "1" : "0";
                 state["look"] = LookKey(); state["take"] = Take() ?? "";
@@ -284,12 +318,27 @@ namespace TakeEditorApp
             makeBtn.IsEnabled = python != null;
             takeNote.Text = take;
             resultDir = FindResult();
-            bool has = resultDir != null;
-            ShowResults(has);
-            makeBtn.Content = has ? "Make it again" : "Make the video";
+            bool has = resultDir != null && File.Exists(Out("_16x9"));
+            ShowResults(resultDir != null);
+            // reviewing and fixing need a finished wide video
+            modeReview.IsEnabled = modeFix.IsEnabled = has;
+            modeReview.Opacity = modeFix.Opacity = has ? 1 : 0.45;
+            if (!has && (modeReview.IsChecked == true || modeFix.IsChecked == true)) { modeMake.IsChecked = true; return; }
+            string round = has ? ReviewRound() : null;
+            fixNote.Text = !has ? "Needs a finished video: make it first."
+                : round != null ? "Makes the fixes the review asked for, and the ones this PC finds itself (long pauses, shots that are too short, cameras that differ in brightness, lip sync). Builds it again and keeps the better one. Asks before any word is changed."
+                : "This video has no review yet, so only the fixes this PC finds itself would be made (long pauses, shots that are too short, cameras that differ in brightness, lip sync). Review it first to use the AI's suggestions.";
+            string mode = Mode(); bool opts = mode == "make" || mode == "all" || (mode == "fix" && SavedOptions() == null);
+            foreach (var c in new Control[] { lookBox, wideBox, tallBox, pausesBox }) c.IsEnabled = opts;
+            deepBox.IsEnabled = opts && deepFilter != null;
+            makeBtn.Content = mode == "review" ? "Review the video" : mode == "fix" ? "Fix the video" : mode == "all" ? "Make it, fix it, review it" : resultDir != null ? "Make it again" : "Make the video";
             status.Foreground = Dim;
-            status.Text = has ? "This take already has a video (in " + System.IO.Path.GetFileName(resultDir) + "). Watch it, or make it again."
-                              : "Allow about three minutes for each minute of the take the first time. Most of that is the look; you can leave it running.";
+            string where = resultDir != null ? System.IO.Path.GetFileName(resultDir) : "";
+            status.Text = mode == "review" ? "The video in " + where + " will be reviewed" + (round != null ? " again (it has a review already: \"What the review found\" opens it)." : ".")
+                : mode == "fix" ? "The video in " + where + " will be fixed. The fixed one goes in a new folder; this one is kept."
+                : mode == "all" ? "Allow a good while: it is made, checked, fixed and made again, then reviewed. You can leave it running."
+                : resultDir != null ? "This take already has a video (in " + where + "). Watch it, or make it again."
+                : "Allow about three minutes for each minute of the take the first time. Most of that is the look; you can leave it running.";
         }
 
         void ShowResults(bool on)
@@ -299,7 +348,7 @@ namespace TakeEditorApp
             folderBtn.Visibility = w || t ? Visibility.Visible : Visibility.Collapsed;
             checkBtn.Visibility = on && (File.Exists(Out("_16x9", "_QA.txt")) || File.Exists(Out("_9x16", "_QA.txt"))) ? Visibility.Visible : Visibility.Collapsed;
             fixedBtn.Visibility = on && FixedFile() != null ? Visibility.Visible : Visibility.Collapsed;
-            reviewBtn.Visibility = w && File.Exists(System.IO.Path.Combine(here, "review_window.ps1")) ? Visibility.Visible : Visibility.Collapsed;
+            notesBtn.Visibility = on && ReviewRound() != null ? Visibility.Visible : Visibility.Collapsed;
             exportBtn.Visibility = w || t ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -335,21 +384,29 @@ namespace TakeEditorApp
 
         void ReviewEdit()
         {
-            if (reviewProc != null && !reviewProc.HasExited)
+            if (Reviewing())
             { status.Foreground = Gold; status.Text = "The review window is already open. If you cannot see it, look for \"Review this edit\" on the taskbar."; return; }
             string ps1 = System.IO.Path.Combine(here, "review_window.ps1");
             if (resultDir == null || !File.Exists(ps1)) return;
             try
             {
+                string before = ReviewStamp();
                 reviewProc = new Process { EnableRaisingEvents = true, StartInfo = new ProcessStartInfo("powershell.exe",
-                    "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(ps1) + " " + Q(resultDir) + " -Take " + Q(Base())) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = here } };
+                    "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(ps1) + " " + Q(resultDir) + " -Take " + Q(Base()) + (test.ContainsKey("reviewtest") ? " -Test " + test["reviewtest"] : "")) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = here } };
                 reviewProc.Exited += (s, e) => Dispatcher.BeginInvoke((Action)(() =>
                 {
-                    reviewBtn.IsEnabled = true; reviewBtn.Content = "Review this edit with my AI";
-                    if (status.Text.StartsWith("The review window")) { status.Foreground = Dim; status.Text = "The review window was closed. Its notes, if it made any, are in the review folder inside the edit folder."; }
+                    bool was = status.Text.StartsWith("The review window");
+                    ShowExisting();
+                    if (was)
+                    {
+                        bool got = ReviewStamp() != before;
+                        status.Foreground = got ? Green : Dim;
+                        status.Text = got ? "The review is done. \"What the review found\" opens its notes. To act on them, pick \"Fix it on this PC with the AI's suggestions\"."
+                                          : "The review window was closed and no new review was made." + (ReviewRound() != null ? " The earlier review is still there." : "");
+                    }
+                    if (test.ContainsKey("reviewtest")) TestEnd("review");
                 }));
                 reviewProc.Start();
-                reviewBtn.IsEnabled = false; reviewBtn.Content = "Review window is open";
                 status.Foreground = Gold; status.Text = "The review window is opening (a few seconds). It asks before anything is sent.";
             }
             catch (Exception ex) { status.Foreground = Coral; status.Text = "Could not start the review: " + ex.Message; }
@@ -404,15 +461,42 @@ namespace TakeEditorApp
             if (Running()) return;
             take = Take(); if (take == null || python == null) return;
             var shapes = new List<string>(); if (wideBox.IsChecked == true) shapes.Add("16x9"); if (tallBox.IsChecked == true) shapes.Add("9x16");
-            if (shapes.Count == 0) { status.Text = "Tick wide, tall or both first."; status.Foreground = Coral; return; }
-            runMode = modeAi.IsChecked == true ? "ai" : modeFix.IsChecked == true ? "fix" : "make";
-            if (runMode != "make" && !shapes.Contains("16x9")) { status.Text = "The fixing and the review work on the wide video: tick Wide as well."; status.Foreground = Coral; return; }
+            if (shapes.Count == 0 && Mode() != "review" && Mode() != "fix") { status.Text = "Tick wide, tall or both first."; status.Foreground = Coral; return; }
+            runMode = Mode();
+            if (runMode == "review") { ReviewEdit(); return; }
+            if (Reviewing()) { status.Foreground = Gold; status.Text = "Close the review window first."; return; }
             string look = LookKey();
             string extra = (look == "-" ? " --no-grade" : look.Length > 0 ? " --look " + Q(look) : "") + (deepBox.IsChecked == true ? " --deep-clean" : "") + (pausesBox.IsChecked == true ? " --no-tighten" : "");
+            string shapeList = string.Join(",", shapes), from = "";
+            if (runMode == "fix")
+            {
+                // the same video as the one being fixed: the look and the rest it was made with, not today's ticks
+                if (resultDir == null || !File.Exists(Out("_16x9"))) return;
+                var saved = SavedOptions(); if (saved != null) { shapeList = saved[0].Trim(); extra = saved[1].TrimEnd(); }
+                string round = ReviewRound();
+                // What would change the words (a cut, a caption's wording) is asked first, in the tick-box window.
+                if (round != null && askedRound != round && test.Count == 0 && NeedsYes(round))
+                {
+                    askedRound = round;
+                    try
+                    {
+                        var d = new Process { EnableRaisingEvents = true, StartInfo = new ProcessStartInfo("powershell.exe",
+                            "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(System.IO.Path.Combine(here, "review_decide.ps1")) + " " + Q(round)) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = here } };
+                        d.Exited += (s2, e2) => Dispatcher.BeginInvoke((Action)(() => { makeBtn.IsEnabled = true; Make(); }));
+                        d.Start(); makeBtn.IsEnabled = false;
+                        status.Foreground = Gold; status.Text = "The review asked for changes to your words. A window lists them: tick the ones you want, then the fixing starts. Nothing is ticked for you.";
+                        return;
+                    }
+                    catch { }
+                }
+                from = " --from " + Q(resultDir) + (round != null ? " --review " + Q(round) : "");
+            }
+            if (runMode != "make" && !shapeList.Contains("16x9")) { status.Text = "The fixing and the review work on the wide video: tick Wide as well."; status.Foreground = Coral; return; }
+            madeShapes = shapeList; madeExtra = extra;
             string args;
-            if (runMode == "make") args = "-u " + Q(System.IO.Path.Combine(here, "make_edit.py")) + " " + Q(take) + " --shapes " + string.Join(",", shapes) + extra;
-            else args = "-u " + Q(System.IO.Path.Combine(here, "agent_edit.py")) + " " + Q(take) + " --shapes " + string.Join(",", shapes)
-                      + (runMode == "ai" ? " --ai-default claude_code --ask" : " --ai off") + (test.ContainsKey("extra") ? " " + test["extra"] : "") + (extra.Length > 0 ? " --" + extra : "");
+            if (runMode == "make") args = "-u " + Q(System.IO.Path.Combine(here, "make_edit.py")) + " " + Q(take) + " --shapes " + shapeList + extra;
+            else args = "-u " + Q(System.IO.Path.Combine(here, "agent_edit.py")) + " " + Q(take) + " --shapes " + shapeList + from
+                      + (runMode == "all" ? " --ai-default claude_code --ask" : " --ai off --ask") + (test.ContainsKey("extra") ? " " + test["extra"] : "") + (extra.Length > 0 ? " --" + extra : "");
             var psi = new ProcessStartInfo(python, args)
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, WorkingDirectory = here,
                   StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
@@ -421,7 +505,7 @@ namespace TakeEditorApp
             stepCount = 1 + (look == "-" ? 0 : 1) + shapes.Count; bar.Maximum = stepCount; bar.Value = 0; bar.IsIndeterminate = runMode != "make"; bar.Visibility = Visibility.Visible;
             ShowResults(false); SetBusy(true);
             began = DateTime.Now;
-            if (runMode == "make") Step("finding your face and timing your words..."); else Say("making the first version (the same steps as Make the video)...");
+            if (runMode == "make") Step("finding your face and timing your words..."); else Say(runMode == "fix" ? "reading the check and the review of the video..." : "making the first version (the same steps as Make the video)...");
             try
             {
                 proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
@@ -429,7 +513,7 @@ namespace TakeEditorApp
                 proc.ErrorDataReceived += (s, e) => { if (e.Data != null) Dispatcher.BeginInvoke((Action)(() => { output.AppendLine(e.Data); })); };
                 proc.Exited += (s, e) => Dispatcher.BeginInvoke((Action)Done, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 proc.Start(); proc.BeginOutputReadLine(); proc.BeginErrorReadLine();
-                if (runMode != "ai") try { proc.StandardInput.Close(); } catch { }
+                if (runMode != "all") try { proc.StandardInput.Close(); } catch { }
             }
             catch (Exception ex) { status.Text = "Could not start: " + ex.Message; status.Foreground = Coral; SetBusy(false); bar.Visibility = Visibility.Collapsed; }
         }
@@ -437,7 +521,7 @@ namespace TakeEditorApp
         void SetBusy(bool busy)
         {
             makeBtn.IsEnabled = !busy; if (busy) makeBtn.Content = "Working..."; stopBtn.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-            foreach (var c in new Control[] { takeBox, lookBox, modeMake, modeFix, modeAi, wideBox, tallBox, pausesBox }) c.IsEnabled = !busy;
+            foreach (var c in new Control[] { takeBox, lookBox, modeMake, modeReview, modeFix, modeAll, wideBox, tallBox, pausesBox }) c.IsEnabled = !busy;
             deepBox.IsEnabled = !busy && deepFilter != null;
         }
 
@@ -504,6 +588,8 @@ namespace TakeEditorApp
             SetBusy(false); bar.Visibility = Visibility.Collapsed; bar.IsIndeterminate = false;
             string all = output.ToString().Trim();
             if (runMode == "make" && finished) resultDir = System.IO.Path.Combine(Project(), "edit");
+            if (finished && resultDir != null && (runMode != "fix" || !File.Exists(OptionsFile(resultDir))))
+                try { File.WriteAllLines(OptionsFile(resultDir), new[] { madeShapes, madeExtra }, Encoding.UTF8); } catch { }
             if (!finished)
             {
                 makeBtn.Content = "Try again";
@@ -518,11 +604,11 @@ namespace TakeEditorApp
                         : "The video was not finished. " + (last.Length > 260 ? last.Substring(0, 260) : last);
                     log.Text = all.Length > 6000 ? all.Substring(all.Length - 6000) : all; log.ScrollToEnd();
                 }
-                resultDir = FindResult(); ShowResults(resultDir != null);
+                string keep = status.Text; var kb = status.Foreground; ShowExisting(); status.Text = keep; status.Foreground = kb; makeBtn.Content = "Try again";
                 if (test.ContainsKey("go")) TestEnd("failed");
                 return;
             }
-            makeBtn.Content = "Make it again";
+            string made = resultDir; ShowExisting(); resultDir = made; ShowResults(true);
             bool w = File.Exists(Out("_16x9")), t = File.Exists(Out("_9x16"));
             if (runMode == "make")
             {
@@ -534,7 +620,7 @@ namespace TakeEditorApp
                     status.Text = "Done, but the quality check found " + fails.Count + " problem" + (fails.Count == 1 ? "" : "s") + ": " + (fails[0].Length > 150 ? fails[0].Substring(0, 150) : fails[0]) +
                         (fails.Count > 1 ? " (and more)." : ".") + " Press \"What the check found\" for the full list.";
                 }
-                else { status.Foreground = Green; status.Text = "Done. Your video is ready" + (w && t ? ", wide and tall." : ".") + " It passed the quality check."; }
+                else { status.Foreground = Green; status.Text = "Done. Your video is ready" + (w && t ? ", wide and tall." : ".") + " It passed the quality check. Next, if you like: \"Review the video (AI) for issues\"."; }
             }
             else
             {
@@ -568,7 +654,7 @@ namespace TakeEditorApp
         {
             Snap("start");
             string shot; if (test.TryGetValue("shot", out shot)) try { File.WriteAllLines(shot + "_takes.txt", takeBox.Items.Cast<ComboBoxItem>().Select(i => (string)i.Content).ToArray()); } catch { }
-            if (test.ContainsKey("go")) Make(); else if (test.ContainsKey("export")) Export(); else Close();
+            if (test.ContainsKey("go")) { Make(); if (runMode == "review" && !Reviewing()) TestEnd("noreview"); } else if (test.ContainsKey("export")) Export(); else Close();
         }
         void TestEnd(string name)
         {
