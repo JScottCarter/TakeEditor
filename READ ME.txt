@@ -141,7 +141,7 @@ FIRST-PASS EDIT (Edit Take.bat, or in the Teleprompter: menu > Takes > Make the 
   Files: make_edit.py (runs it all), plan_edit.py (cut and shot list), prep_take.py (frames + audio),
   track_face.ps1 (Windows face detector), take_srt.py (word times, captions), lip_sync.py and cam_sync.py (picture
   against sound), depth_take.py and focus_track.py (blur depth and focus), grade_take.py (the look), edit_take.py
-  (the render), qa_edit.py (the check), drop_args.py (lets the .bat files take a dragged path with an & in it).
+  (the render), render_common.py (what ffmpeg_render.py and mlt_render.py share), qa_edit.py (the check), drop_args.py (lets the .bat files take a dragged path with an & in it).
   The studio's roles (cut, colour, sound, words, quality) are written down as agents in .claude\agents\.
 
 
@@ -260,6 +260,18 @@ RENDER THE EDIT WITH FFMPEG INSTEAD OF BLENDER (ffmpeg_render.py)
   ffmpeg: no signed Windows build exists; Gyan's 9.1 essentials build ran under Smart App Control on this PC.
   Put ffmpeg.exe in ..\TakeEditor_tools\ffmpeg\<any folder>\bin, or set TAKEEDITOR_FFMPEG, or have it on the path.
   A TAKEEDITOR_FFMPEG that points at nothing stops the run and names the path.
+
+RENDER THE EDIT WITH MLT, OR OPEN IT IN SHOTCUT OR KDENLIVE (mlt_render.py)
+  python mlt_render.py <edit folder> [--shape 16x9] [--take <name>] [--raw] [--project-only] [--compare]
+  Writes the built edit as an MLT project, <edit>\<name>.mlt (every piece enlarged and placed as planned, the
+  dissolves, the vignette, the voice, the tall video's captions, the fade at the end), and has melt render it to
+  <name>_mlt.mp4 with no window. --project-only writes the project and stops. Shotcut and Kdenlive read MLT
+  projects; opening this one in them has not been tried on screen yet. The project points at the files where they
+  are: do not move them. Measured Dec 8 against Blender on the 88 second test take: wide, 2622 of 2631 frames the
+  same and none different; tall with captions and with a dissolve, none different. About as long as the video.
+  melt comes with Kdenlive and Shotcut (free). Here it is Kdenlive 26.08.3's, unpacked in
+  ..\TakeEditor_tools\kdenlive (its download is not signed; it ran under Smart App Control on this PC). Or set
+  TAKEEDITOR_MELT to melt.exe. The look is not made by this engine: it uses the graded files Blender made.
 
 JUST TALK (a take with no script)
   Make the video works on a take recorded with no script: the captions are what Whisper heard, saved as
