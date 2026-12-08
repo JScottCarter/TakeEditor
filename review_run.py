@@ -36,10 +36,10 @@ ap = argparse.ArgumentParser()
 ap.add_argument("edit"); ap.add_argument("--round", type=int, default=1); ap.add_argument("--provider", default="manual", choices=["manual", "claude_code", "anthropic_api", "openai_api", "command"])
 ap.add_argument("--command", help="for --provider command: a command line that reads the brief on its standard input and prints the reply. "
                 "{prompt_file} is replaced by a file holding the same brief, {pictures} by the sheet pages (quoted, space between), {folder} by the round folder")
-ap.add_argument("--experts"); ap.add_argument("--tier", default="text", choices=["text", "pictures"]); ap.add_argument("--model")
+ap.add_argument("--experts"); ap.add_argument("--tier", default="pictures", choices=["text", "pictures"]); ap.add_argument("--model")
 ap.add_argument("--api-url"); ap.add_argument("--key-file")
 ap.add_argument("--token-budget", type=int, default=200000); ap.add_argument("--yes", action="store_true"); ap.add_argument("--merge-only", action="store_true")
-ap.add_argument("--shape", default="16x9"); ap.add_argument("--take")
+ap.add_argument("--shape", help="16x9 or 9x16; left out, the wide video when the edit has one, else the tall one"); ap.add_argument("--take")
 ap.add_argument("--no-full-frames", action="store_true", help="do not send a full-size frame when a picture expert says the small sheet is not enough (cannot_tell)")
 ap.add_argument("--second-look", help="passed to review_packet.py: a second look that holds only what changed since the last review")
 ap.add_argument("--from-settings", action="store_true", help="the .bat's way in: provider, model and the rest from editor_settings.json (Claude Code when it names none), "
@@ -48,6 +48,10 @@ ap.add_argument("--decide", action="store_true", help="after the merge, open the
 ap.add_argument("--gui", action="store_true", help="review_window.ps1's way in: as --from-settings, but the window does the explaining, the asking and the opening of the notes")
 a = ap.parse_args()
 edit = os.path.abspath(a.edit)
+if not a.shape:      # an upright recording has a tall video only (make_edit.py makes no wide one from it)
+    import glob as _glob
+    _pre = os.path.join(_glob.escape(edit), (_glob.escape(a.take) if a.take else "*"))
+    a.shape = "9x16" if not _glob.glob(_pre + "_16x9.mp4") and _glob.glob(_pre + "_9x16.mp4") else "16x9"
 if a.gui: a.from_settings = True
 if a.from_settings:
     SET = {}
@@ -66,7 +70,7 @@ if a.from_settings:
     a.model, a.api_url, a.command, a.experts = SET.get("ai_model"), SET.get("ai_url"), SET.get("ai_command"), SET.get("ai_experts")
     if isinstance(a.experts, list): a.experts = ",".join(str(e_) for e_ in a.experts)
     if not str(SET.get("token_budget", 200000)).isdigit(): sys.exit("REVIEW \"token_budget\" in editor_settings.json must be a whole number. Nothing was sent.")
-    a.tier, a.token_budget = SET.get("ai_tier", "text"), int(SET.get("token_budget", 200000))
+    a.tier, a.token_budget = SET.get("ai_tier", "pictures"), int(SET.get("token_budget", 200000))
     if a.tier not in ("text", "pictures"): sys.exit("REVIEW \"ai_tier\" in editor_settings.json is \"%s\"; it must be \"text\" or \"pictures\". Nothing was sent." % a.tier)
 
 
@@ -114,7 +118,9 @@ mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
 if not os.path.exists(os.path.join(rnd, "facts.json")):
     cmd = [PY, os.path.join(HERE, "review_packet.py"), "make", edit, "--round", str(a.round), "--shape", a.shape] + (["--take", a.take] if a.take else []) + (["--second-look", a.second_look] if a.second_look else [])
     if subprocess.call(cmd): sys.exit("REVIEW the measurements for the reviewers could not be put together: the line above says why. Nothing was sent.")
-experts = [e.strip() for e in a.experts.split(",")] if a.experts else [e for e in ORDER if a.tier == "pictures" or TIERS[e] == "text"]
+# The sound engineer cannot hear: it could only hand the check's sound lines back (Dec 7: "use a better microphone" on a studio video).
+# It runs only when named (--experts, or "ai_experts" in the settings).
+experts = [e.strip() for e in a.experts.split(",")] if a.experts else [e for e in ORDER if e != "sound-engineer" and (a.tier == "pictures" or TIERS[e] == "text")]
 bad = [e for e in experts if e not in TIERS]
 if bad: sys.exit("REVIEW no such expert: %s (there are: %s)" % (", ".join(bad), ", ".join(ORDER)))
 pages = sorted(os.listdir(os.path.join(rnd, "evidence"))) if os.path.isdir(os.path.join(rnd, "evidence")) else []

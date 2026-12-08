@@ -23,10 +23,10 @@ namespace TakeEditorApp
         // test: "" for a person; for a check without a person, key=value;key=value (take, mode, wide, tall, look, deep,
         // answer, shot, go). It picks, clicks and saves pictures of the window, then closes.
         [STAThread]
-        public static void Run(string here, string test)
+        public static void Run(string here, string test, string take)
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
-            var w = new EditorWindow(here, test ?? "");
+            var w = new EditorWindow(here, test ?? "", take ?? "");
             app.Run(w);
         }
     }
@@ -37,6 +37,7 @@ namespace TakeEditorApp
         static readonly Brush Back = B(0x10, 0x14, 0x16), Ink = B(0xE8, 0xEC, 0xEC), Dim = B(0x8A, 0x96, 0x98), Coral = B(0xFF, 0x80, 0x66),
             Panel = B(0x1C, 0x23, 0x26), Green = B(0x7B, 0xD3, 0x8A), Gold = B(0xF4, 0xD6, 0x6F);
 
+        string activeLook = "evening";
         readonly string here, python, deepFilter, stateFile; readonly Dictionary<string, string> test = new Dictionary<string, string>();
         readonly Dictionary<string, string> state = new Dictionary<string, string>();
         ComboBox takeBox, lookBox; RadioButton modeMake, modeReview, modeFix, modeAll; TextBlock fixNote; CheckBox wideBox, tallBox, deepBox, pausesBox;
@@ -46,7 +47,7 @@ namespace TakeEditorApp
         string take, resultDir, lastStep = "", stepText = "", runMode = "", madeShapes = "", madeExtra = ""; int stepN, stepCount; bool finished, stopped; DateTime began;
         System.Windows.Threading.DispatcherTimer clock;
 
-        public EditorWindow(string here, string testSpec)
+        public EditorWindow(string here, string testSpec, string startTake)
         {
             this.here = here;
             foreach (var kv in testSpec.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)) { int i = kv.IndexOf('='); if (i > 0) test[kv.Substring(0, i).Trim()] = kv.Substring(i + 1).Trim(); }
@@ -127,8 +128,9 @@ namespace TakeEditorApp
             root.Children.Add(log);
             Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
-            FillTakes(test.ContainsKey("take") ? test["take"] : Get("take", ""));
-            takeBox.SelectionChanged += (s, e) => ShowExisting();
+            FillTakes(test.ContainsKey("take") ? test["take"] : startTake.Length > 0 && File.Exists(startTake) ? System.IO.Path.GetFullPath(startTake) : Get("take", ""));
+            takeBox.SelectionChanged += (s, e) => { LookForTake(); ShowExisting(); };
+            LookForTake();
             foreach (var r in new[] { modeMake, modeReview, modeFix, modeAll }) r.Checked += (s, e) => ShowExisting();
             Closing += (s, e) =>
             {
@@ -272,13 +274,22 @@ namespace TakeEditorApp
         void FillLooks()
         {
             string dir = System.IO.Path.Combine(here, "looks"), active = "evening";
+
             try { string a = File.ReadAllText(System.IO.Path.Combine(dir, "_active.txt")).Trim(); if (a.Length > 0) active = a; } catch { }
+            activeLook = active;
             lookBox.Items.Add(new ComboBoxItem { Content = "My look  (\"" + active + "\", the one picked in the Look window)", Tag = "" });
             try { foreach (var f in Directory.GetFiles(dir, "*.json").OrderBy(x => x)) { string n = System.IO.Path.GetFileNameWithoutExtension(f); lookBox.Items.Add(new ComboBoxItem { Content = n, Tag = n }); } } catch { }
-            lookBox.Items.Add(new ComboBoxItem { Content = "No look  (as the camera recorded it; much quicker)", Tag = "-" });
+            lookBox.Items.Add(new ComboBoxItem { Content = "No look  (the picture as it was recorded; much quicker)", Tag = "-" });
             string want = Get("look", "");
             foreach (ComboBoxItem it in lookBox.Items) if ((string)it.Tag == want) lookBox.SelectedItem = it;
             if (lookBox.SelectedItem == null) lookBox.SelectedIndex = 0;
+        }
+        // A recording from somewhere else gets no look unless one is picked, so the box says so instead of "My look".
+        bool Outside() { string t = Take(); return t != null && !Regex.IsMatch(System.IO.Path.GetFileName(t), @"_take_\d+"); }
+        void LookForTake()
+        {
+            if (!Outside() || LookKey() != "") return;
+            foreach (ComboBoxItem it in lookBox.Items) if ((string)it.Tag == "-") lookBox.SelectedItem = it;
         }
         string LookKey() { var it = lookBox.SelectedItem as ComboBoxItem; return it == null ? "" : (string)it.Tag; }
         string Take() { var it = takeBox.SelectedItem as ComboBoxItem; return it == null ? null : (string)it.Tag; }
@@ -318,9 +329,9 @@ namespace TakeEditorApp
             makeBtn.IsEnabled = python != null;
             takeNote.Text = take + (Regex.IsMatch(System.IO.Path.GetFileName(take), @"_take_\d+") ? "" : "\nNot recorded with the Teleprompter, so it is treated as a finished recording: its picture and sound are kept as they came. No look is put on it unless you pick one by name, and your microphone's settings are not used. An upright video gets the tall shape only.");
             resultDir = FindResult();
-            bool has = resultDir != null && File.Exists(Out("_16x9"));
+            bool has = resultDir != null && (File.Exists(Out("_16x9")) || File.Exists(Out("_9x16")));
             ShowResults(resultDir != null);
-            // reviewing and fixing need a finished wide video
+            // reviewing and fixing need a finished video (the wide one, or the tall one of an upright recording)
             modeReview.IsEnabled = modeFix.IsEnabled = has;
             modeReview.Opacity = modeFix.Opacity = has ? 1 : 0.45;
             if (!has && (modeReview.IsChecked == true || modeFix.IsChecked == true)) { modeMake.IsChecked = true; return; }
@@ -466,12 +477,13 @@ namespace TakeEditorApp
             if (runMode == "review") { ReviewEdit(); return; }
             if (Reviewing()) { status.Foreground = Gold; status.Text = "Close the review window first."; return; }
             string look = LookKey();
+            if (look == "" && Outside()) look = activeLook;       // "My look" picked on purpose for a recording from somewhere else
             string extra = (look == "-" ? " --no-grade" : look.Length > 0 ? " --look " + Q(look) : "") + (deepBox.IsChecked == true ? " --deep-clean" : "") + (pausesBox.IsChecked == true ? " --no-tighten" : "");
             string shapeList = string.Join(",", shapes), from = "";
             if (runMode == "fix")
             {
                 // the same video as the one being fixed: the look and the rest it was made with, not today's ticks
-                if (resultDir == null || !File.Exists(Out("_16x9"))) return;
+                if (resultDir == null || !(File.Exists(Out("_16x9")) || File.Exists(Out("_9x16")))) return;
                 var saved = SavedOptions(); if (saved != null) { shapeList = saved[0].Trim(); extra = saved[1].TrimEnd(); }
                 string round = ReviewRound();
                 // What would change the words (a cut, a caption's wording) is asked first, in the tick-box window.
@@ -491,7 +503,6 @@ namespace TakeEditorApp
                 }
                 from = " --from " + Q(resultDir) + (round != null ? " --review " + Q(round) : "");
             }
-            if (runMode != "make" && !shapeList.Contains("16x9")) { status.Text = "The fixing and the review work on the wide video: tick Wide as well."; status.Foreground = Coral; return; }
             madeShapes = shapeList; madeExtra = extra;
             string args;
             if (runMode == "make") args = "-u " + Q(System.IO.Path.Combine(here, "make_edit.py")) + " " + Q(take) + " --shapes " + shapeList + extra;

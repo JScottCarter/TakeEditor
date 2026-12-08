@@ -60,7 +60,7 @@ if SET.get("ai", "off") not in AIS:
 if isinstance(SET.get("ai_experts"), list): SET["ai_experts"] = ",".join(str(e_) for e_ in SET["ai_experts"])
 for k_ in ("rounds", "ai_rounds", "token_budget"):
     if k_ in SET and not str(SET[k_]).lstrip("-").isdigit(): sys.exit("AGENT \"%s\" in editor_settings.json must be a whole number, not %r. Nothing was done." % (k_, SET[k_]))
-for k_, d_ in (("ai", "off"), ("ai_model", None), ("ai_url", None), ("ai_command", None), ("ai_tier", "text"), ("ai_experts", None), ("ai_rounds", 1), ("token_budget", 200000)):
+for k_, d_ in (("ai", "off"), ("ai_model", None), ("ai_url", None), ("ai_command", None), ("ai_tier", "pictures"), ("ai_experts", None), ("ai_rounds", 1), ("token_budget", 200000)):
     if getattr(a, k_) is None: setattr(a, k_, SET.get(k_, d_))
 if "rounds" in SET and "--rounds" not in argv: a.rounds = int(SET["rounds"])
 if a.ai == "off" and a.ai_default and "ai" not in SET and "--ai" not in argv: a.ai = a.ai_default
@@ -156,7 +156,7 @@ def make_args(st, folder=None):
     if st.get("ltweak"): args += ["--look-tweak=" + ",".join("%s=%g" % kv for kv in sorted(st["ltweak"].items()))]
     if st.get("c2tweak"): args += ["--cam2-tweak-add=" + ",".join("%s=%g" % kv for kv in sorted(st["c2tweak"].items()))]
     if st["nopc"]: args += ["--no-pause-cut=" + ",".join("%.2f" % t for t in st["nopc"])]
-    if st["late"]: args += ["--late-add=" + ",".join("%d=%.3f" % kv for kv in sorted(st["late"].items()))]
+    if st["late"]: args += ["--late-add=" + ",".join("%d=%.3f" % (int(k_), v_) for k_, v_ in sorted(st["late"].items(), key=lambda kv: int(kv[0])))]
     if st["pick"]: args += ["--pick-gain=" + ",".join("%d=%+.1f" % kv for kv in sorted(st["pick"].items()))]
     return args
 
@@ -384,9 +384,13 @@ def propose(q, folder):
         if abs(new - state["lift"]) > 0.02:
             acts.append(("lift %.2f" % new, "second camera's brightness x%.2f (faces %.2f and %.2f)" % (new, c["b1"], c["b2"]), "render",
                          lambda st, new=new: st.update(lift=new)))
-    for cam, late, n, depth in q.get("sync", []):
+    # A recording from somewhere else keeps its lip sync as it came (make_edit.py's rule): the check says what it measured
+    # and the owner decides. Only a take recorded here is moved.
+    outside_ = "teleprompter" not in extra and ("outside" in extra or not re.search(r"_take_\d+", os.path.basename(a.take)))
+    for cam, late, n, depth in ([] if outside_ else q.get("sync", [])):
         if late is not None and abs(late) > 0.07:
-            def fn(st, cam=cam, late=late): st["late"] = dict(st["late"], **{cam: round(st["late"].get(cam, 0.0) + late, 3)})
+            def fn(st, cam=cam, late=late):         # keys are numbers here and text after a trip through a file
+                d_ = {int(k_): v_ for k_, v_ in st["late"].items()}; d_[int(cam)] = round(d_.get(int(cam), 0.0) + late, 3); st["late"] = d_
             acts.append(("sync %d %+.0f" % (cam, late * 1000), "camera %d's picture moved %+.0f ms (lip sync in the finished video)" % (cam, late * 1000), "render", fn))
     for p in q.get("pick", []):
         if abs(p["step"]) > 2.0:
@@ -609,7 +613,7 @@ review = ["REVIEW of %s (%s)" % (base, ver), "", "The check now: %d fault(s), %d
            "The check is measured on this PC; the reviewers' findings came from %s." % (a.ai if ai_done else "the review you ran"),)), "",
           "Fixed by the loop:"] + (["  " + k for k in kept] or ["  nothing"]) + (["", "Already in the edit this run started from: %d fix(es) from the run that made it (its own REVIEW lists them)." % len(done0)] if done0 else []) + ["", "Tried and dropped:"] + (["  " + d for d in dropped] or ["  nothing"]) + \
          (["", "From the experts, not done by the editor:"] + ["  " + r for r in rev_left] if rev_left else []) + \
-         (["", "The reviewers did not agree on these, so nothing was done. You decide:"] + ["  " + r for r in apart] if apart else []) +          (["", "Raised by a reviewer but already settled by your house rules, so nothing was done:"] + ["  " + r for r in settled] if settled else []) +          (["", "Waiting for your yes (they change the words). To answer: run review_decide.ps1 on " + waiting_round + ", then agent_edit.py with --from " + waiting_edit + " and --review that folder:"]
+         (["", "The reviewers did not agree on these, so nothing was done. You decide:"] + ["  " + r for r in apart] if apart else []) +          (["", "Raised by a reviewer but already settled by your house rules, so nothing was done:"] + ["  " + r for r in settled] if settled else []) +          (["", "Waiting for your yes (they change the words). " + ("To answer: pick Fix it on this PC in the Take Editor and press the button; a window lists them with tick boxes. " if os.environ.get("TAKEEDITOR_WINDOW") else "") + "By hand: review_decide.ps1 on " + waiting_round + ", then agent_edit.py with --from " + waiting_edit + " and --review that folder:"]
           + ["  " + w for w in waiting] if waiting else []) +          (["", "Your answers on what changes the words: " + answered] if answered else []) +          ["", "Left for a person (the check's own lines):"] + (["  %s  %s" % tuple(r) for r in left] or ["  nothing"]) + \
          ["", "To build this edit again by hand: make_edit.py \"%s\" %s" % (take, " ".join('"%s"' % v if " " in v else v for v in make_args(state, final))),
           "", "The check cannot hear or judge a performance. Watch it once."]

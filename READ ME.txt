@@ -15,7 +15,7 @@ THE WINDOW (the easy way: nothing to drag, nothing to type)
                                              With no review yet it makes only the PC's own fixes, and says so
          Make it, fix it, then review it     all three in one go. A Yes / No box says what would be sent before
                                              anything is made; nothing is sent on No
-       The second and third need a finished wide video and are greyed out until there is one.
+       The second and third need a finished video and are greyed out until there is one.
     3. Tick Wide, Tall or both. Pick the look (yours, another one, or none). Tick "Noisy room" for a fan or traffic.
     4. Press "Make the video". The line above the button says what it is doing and for how long. "Stop" stops it.
     5. When it is done: Watch the wide one, Watch the tall one, Open its folder, What the check found,
@@ -40,6 +40,26 @@ A VIDEO FROM SOMEWHERE ELSE (a studio, a phone, another program)
   make_edit.py --source teleprompter / outside overrides the guess; --force-wide makes the wide one anyway.
   Why: on Dec 7 a studio video got the webcam look, the headset's EQ and a 120 ms lip sync shift, lost its chin in
   the wide shape, and the review advised a better microphone.
+
+EVALUATE FIRST, THEN CORRECT
+  Before anything is cut, make_edit.py measures the recording as it came (qa_edit.py on the take itself; the
+  result is kept in <edit>\_build\<take>\source) and prints what it found as EVALUATE lines: good, FIX (the edit
+  will deal with it) or NOTE (a fact about the file). When the edit is finished, the check compares it with that
+  (qa_edit.py --source-check): the lines that start "against the source" say whether the face changed colour or
+  brightness, got softer, was cropped into, or whether the tone of the sound moved, and whether you asked for
+  that (a look, a clean-up) or not. A change nobody asked for is a FAIL or a WARN. A face that is dark in the
+  recording and just as dark in the edit is not the edit's fault: it is said as a fact, not a fault.
+  The AI review is shown the recording's own sheet beside the edit's (the last picture page), so it can tell what
+  the edit did. It runs with pictures by default (ai_tier "pictures"); a review from text alone only repeats the
+  measurements. No reviewer is asked how it sounds: none of them can hear. Name sound-engineer in ai_experts to
+  get the numbers-only sound review back.
+  Reviewing and fixing work on the tall video when an upright recording has no wide one.
+
+WITH THE TELEPROMPTER OR ON ITS OWN
+  The Take Editor window is the one place to make, review and fix a video. Double-click "Take Editor" to use it
+  on its own, with any video file (Choose a file...). The Teleprompter's "Make the video" opens the same window
+  with the take already picked (TakeEditor.ps1 -Take <file>). Nothing in the Take Editor needs the Teleprompter
+  to be running or installed.
 
 RECORDING IS THE TELEPROMPTER'S JOB
   The strip under the camera, recording, the light check, the Sound check window, the Look window, the Make the

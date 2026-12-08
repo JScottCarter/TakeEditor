@@ -22,6 +22,9 @@ from PIL import Image, ImageDraw
 HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
 ap.add_argument("video"); ap.add_argument("--plan")
+ap.add_argument("--out-dir", help="where the report, the numbers and the sheet go (default: beside the video). Used to evaluate a source without writing beside it")
+ap.add_argument("--source-check", help="the <source>_QA.json of the recording this video was edited from: the edit is compared with it (colour, sharpness, framing, tone of the sound)")
+ap.add_argument("--intended", default="", help="look,sound: changes that were asked for, so a difference from the source there is reported and not warned about")
 ap.add_argument("--keep", action="store_true", help="keep the frames it pulled (in %%LOCALAPPDATA%%\\TakeEditor\\work)")
 a = ap.parse_args()
 video = os.path.abspath(a.video)
@@ -31,6 +34,8 @@ if not video.lower().endswith((".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm"))
 if a.plan and not os.path.isfile(a.plan): sys.exit("QA I cannot find the plan %s. It is <take>_edit.json in the edit folder; leave --plan out to check the video without one." % os.path.abspath(a.plan))
 name = os.path.splitext(os.path.basename(video))[0]
 folder = os.path.dirname(video)
+OUT = os.path.abspath(a.out_dir) if a.out_dir else folder
+os.makedirs(OUT, exist_ok=True)
 # The few hundred frames the check pulls and removes again stay out of the edit folder: in a synced folder (OneDrive)
 # writing and removing that many files brings up "Delete these items?" (seen Dec 6). They go to this PC's own app data.
 import hashlib, tempfile
@@ -233,10 +238,15 @@ if seen:
     dark = [i for i, d in seen if d["skin"] < 0.36]; hot = [i for i, d in seen if d["skin"] > 0.62 or d["top"] > 0.92]
     for i in dark + hot: bad.add(i)
     say("INFO", "face brightness: middle %.2f, from %.2f to %.2f (good is 0.42 to 0.52)" % (np.median(sk), sk.min(), sk.max()))
-    say("FAIL" if len(dark) > len(seen) // 10 else "WARN" if dark else "PASS",
-        "no dark faces" if not dark else "face too dark (under 0.36) at " + ", ".join(mmss(mids[i]) for i in dark[:12]))
-    say("FAIL" if len(hot) > len(seen) // 10 else "WARN" if hot else "PASS",
-        "no blown-out faces" if not hot else "face too bright at " + ", ".join(mmss(mids[i]) for i in hot[:12]))
+    # A face as bright as it is in the recording is not the edit's fault: it is said, and left to the owner (a look can lift it).
+    try: _s0 = (json.load(open(a.source_check, encoding="utf-8")).get("pic") or {}).get("skin") if a.source_check else None
+    except (OSError, ValueError): _s0 = None
+    asis = _s0 is not None and abs(float(np.median(sk)) - _s0) < 0.04
+    tail_ = " (the same as in the recording: the edit did not change it. A look can)" if asis else ""
+    say("INFO" if (dark and asis) else "FAIL" if len(dark) > len(seen) // 10 else "WARN" if dark else "PASS",
+        "no dark faces" if not dark else "face on the dark side (under 0.36) at " + ", ".join(mmss(mids[i]) for i in dark[:12]) + tail_)
+    say("INFO" if (hot and asis) else "FAIL" if len(hot) > len(seen) // 10 else "WARN" if hot else "PASS",
+        "no blown-out faces" if not hot else "face too bright at " + ", ".join(mmss(mids[i]) for i in hot[:12]) + tail_)
     if shots and any(s[2] == 2 for s in shots):
         c1 = [d for i, d in seen if shots[i][2] == 1]; c2 = [d for i, d in seen if shots[i][2] == 2]
         if c1 and c2:
@@ -307,6 +317,9 @@ if len(x) > FS:
     rel = -0.691 + 10 * np.log10(z1.mean()) - 10
     lufs = float(-0.691 + 10 * np.log10(z1[(-0.691 + 10 * np.log10(z1 + 1e-12)) > rel].mean()))
     peak = 20 * np.log10(np.abs(xs).max() + 1e-9); clipped = int((np.abs(xs) > 0.999).sum())
+    _x = x[:FS * 300]; _sp = np.abs(np.fft.rfft(_x * np.hanning(len(_x)))) ** 2; _fq = np.fft.rfftfreq(len(_x), 1.0 / FS); _tot = _sp[(_fq >= 100) & (_fq < 8000)].sum() + 1e-20
+    BANDS = [(100, 250), (250, 500), (500, 1000), (1000, 2000), (2000, 4000), (4000, 8000)]
+    Q["snd"] = {"lufs": lufs, "peak": float(peak), "bands": [float(10 * np.log10(_sp[(_fq >= lo) & (_fq < hi)].sum() / _tot + 1e-12)) for lo, hi in BANDS]}
     say("FAIL" if abs(lufs + 14) > 1.0 else "PASS", "loudness %.1f LUFS (should be -14, the level YouTube expects); the loudest moment is %.1f dB below the limit" % (lufs, -peak))
     say("FAIL" if clipped > 20 else "PASS", "the sound never hits the limit (no distortion from loudness)" if clipped <= 20 else "the sound is too loud and distorts: %d samples are at the limit" % clipped)
     seg = [l[i:i + 300] for i in range(0, len(l) - 300, 300)]                # 30 s stretches
@@ -418,6 +431,45 @@ if os.path.exists(srt):
 elif not vertical:
     say("WARN", "no captions file beside the video (%s.srt)" % name)
 
+# ---- the picture's own numbers, and the edit against the recording it came from
+_med = lambda key: (float(np.median([d[key] for d in M if d.get(key) is not None])) if any(d.get(key) is not None for d in M) else None)
+Q["pic"] = {k_: _med(k_) for k_ in ("skin", "rb", "rg", "sharp", "size", "headroom", "crushed")}
+Q["frame"] = [VW, VH]
+if a.source_check:
+    # An edit must not leave the video worse than it came (Dec 7: a studio video came out blue, cropped and re-equalised,
+    # and the check passed it, because it only ever looked at the edit).
+    try: S0 = json.load(open(a.source_check, encoding="utf-8"))
+    except (OSError, ValueError): S0 = None
+    meant = {w_.strip() for w_ in a.intended.split(",") if w_.strip()}
+    if not S0: say("WARN", "the edit could not be compared with its source (%s is missing or unreadable)" % a.source_check)
+    else:
+        p0, p1 = S0.get("pic") or {}, Q["pic"]
+        if p0.get("rb") and p1.get("rb"):
+            drb, drg, dbr = p1["rb"] / p0["rb"] - 1, p1["rg"] / p0["rg"] - 1, p1["skin"] - p0["skin"]
+            big = abs(drb) > 0.08 or abs(drg) > 0.06 or abs(dbr) > 0.07
+            how = "%s%s" % ("cooler (bluer)" if drb < -0.08 else "warmer (redder)" if drb > 0.08 else "the same in colour",
+                            ", %s" % ("brighter" if dbr > 0 else "darker") if abs(dbr) > 0.07 else "")
+            say("PASS" if not big else "INFO" if "look" in meant else "FAIL",
+                "against the source, the face is %s: red to blue %.2f (source %.2f), brightness %.2f (source %.2f)%s" % (
+                    how, p1["rb"], p0["rb"], p1["skin"], p0["skin"],
+                    "" if not big else ": that is the look you picked" if "look" in meant else ": nobody asked for that, so the edit changed the picture"))
+        if p0.get("sharp") and p1.get("sharp"):
+            say("WARN" if p1["sharp"] < 0.75 * p0["sharp"] else "PASS", "against the source, sharpness around the eyes is %.1f (source %.1f)%s" % (
+                p1["sharp"], p0["sharp"], ": the edit is softer than the recording" if p1["sharp"] < 0.75 * p0["sharp"] else ""))
+        if p0.get("size") and p1.get("size"):
+            grow = p1["size"] / p0["size"]
+            say("FAIL" if p1["size"] > 0.72 and grow > 1.5 else "WARN" if grow > 2.2 else "PASS",
+                "against the source, the face is %.1f times as large in the frame (it fills %d%% of the height; in the source %d%%)%s" % (
+                    grow, round(p1["size"] * 100), round(p0["size"] * 100), ": the edit crops into the head" if p1["size"] > 0.72 and grow > 1.5 else ""))
+        b0, b1 = (S0.get("snd") or {}).get("bands"), (Q.get("snd") or {}).get("bands")
+        if b0 and b1:
+            dif = [y_ - x_ for x_, y_ in zip(b0, b1)]; i_ = int(np.argmax(np.abs(dif))); lo_, hi_ = [(100, 250), (250, 500), (500, 1000), (1000, 2000), (2000, 4000), (4000, 8000)][i_]
+            big = abs(dif[i_]) > 3.0
+            say("PASS" if not big else "INFO" if "sound" in meant else "WARN",
+                "against the source, the tone of the sound %s" % ("is the same (within %.1f dB in every band)" % abs(dif[i_]) if not big else
+                "changed: %+.1f dB between %d and %d Hz%s" % (dif[i_], lo_, hi_, " (the clean-up you asked for)" if "sound" in meant else
+                                                              ". Nobody asked for that. Raising a quiet recording to full level can do it: listen")))
+
 # ---- the sheet
 TW = 320
 def thumb(k, label, red=False):
@@ -449,15 +501,15 @@ if pairs:
         k = len(mids) + 2 * i + 1; y0 = rows * th + 24 + (i // pc) * th; x0 = (i % pc) * 2 * TW
         sheet.paste(thumb(k, "cut %s  before" % mmss(pairs[i][1]), i in turned), (x0, y0))
         sheet.paste(thumb(k + 1, "after", i in turned), (x0 + TW, y0))
-sheet_path = os.path.join(folder, name + "_QA.jpg")
+sheet_path = os.path.join(OUT, name + "_QA.jpg")
 sheet.save(sheet_path, quality=88)
 
 fails = sum(1 for lv_, _ in results if lv_ == "FAIL"); warns = sum(1 for lv_, _ in results if lv_ == "WARN")
 head = "QA %s: %s  (%d fail, %d warn)" % (name, "FAIL" if fails else "PASS", fails, warns)
 lines = [head] + ["  %-4s  %s" % r_ for r_ in results] + ["", "This check cannot hear. Listen once before publishing.", "Sheet: " + sheet_path]
-open(os.path.join(folder, name + "_QA.txt"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+open(os.path.join(OUT, name + "_QA.txt"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
 Q.update({"fails": fails, "warns": warns, "length": length, "results": [list(r_) for r_ in results]})
-json.dump(Q, open(os.path.join(folder, name + "_QA.json"), "w", encoding="utf-8"), indent=1)
+json.dump(Q, open(os.path.join(OUT, name + "_QA.json"), "w", encoding="utf-8"), indent=1)
 print("\n".join("QA " + ln if not ln.startswith("QA") else ln for ln in lines[:-2]))
 if not a.keep:
     for f in glob.glob(os.path.join(work, "*.jpg")) + [os.path.join(work, "sound.wav"), grab]:

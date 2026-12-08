@@ -196,6 +196,18 @@ for take in a.takes:
     log("\n\n======== %s  %s  look %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), take, a.look))
     print("\n==== %s" % base, flush=True)
 
+    # First: what is this recording like as it came? The same check the finished video gets, run on the source. It says
+    # what needs correcting, and the edit is then held against it (qa_edit.py --source-check): nothing may come out worse.
+    src_dir = os.path.join(work, "source"); src_q = os.path.join(src_dir, base + "_QA.json")
+    if not a.no_check and not a.plan_only:
+        if not (os.path.exists(src_q) and os.path.getmtime(src_q) >= os.path.getmtime(take)):
+            print("EVALUATE looking at the recording as it came (about a minute)...", flush=True)
+            subprocess.run([sys.executable, os.path.join(HERE, "qa_edit.py"), take, "--out-dir", src_dir], capture_output=True, text=True, env=env)
+        try:
+            for lv_, tx_ in json.load(open(src_q, encoding="utf-8"))["results"]:
+                if "checked without a plan" in tx_ or "captions" in tx_ or "caption" in tx_: continue
+                print("EVALUATE %-4s %s" % ({"FAIL": "FIX", "WARN": "NOTE", "PASS": "good", "INFO": ""}.get(lv_, lv_), tx_), flush=True)
+        except (OSError, ValueError, KeyError): print("EVALUATE the recording could not be evaluated, so the edit will not be compared with it", flush=True)
     cmd = [sys.executable, os.path.join(HERE, "plan_edit.py"), "--take", take, "--out", edit]
     WARNED.clear()
     if a.cut and len(a.takes) == 1: cmd += ["--cut", a.cut]
@@ -315,6 +327,9 @@ for take in a.takes:
         if picture and look.get("Vignette", 0):   # the grade leaves the vignette out: it belongs on the framed shot
             cmd += ["--vignette=%g,%g" % (look["Vignette"], look.get("Vignette Feather", 50))]
         if shape == "9x16": cmd += ["--burn"]
+        # No look means the picture as it came: without this edit_take.py lifts the mid-tones by 1.15 (a help for a dim
+        # webcam once, and the reason a studio video came out brighter and less warm than its source, Dec 7).
+        if a.no_grade: cmd += ["--gamma", "1.0"]
         # the Sound check's settings for this mic and room (EQ, compression, air), saved beside the takes
         if a.deep_clean: cmd += ["--deep-clean"]        # a noisy room: DeepFilterNet first, then the usual clean-up
         elif not OUTSIDE and os.path.exists(os.path.join(os.path.dirname(take), "voice_profile.json")): cmd += ["--clean"]
@@ -323,7 +338,8 @@ for take in a.takes:
     if not a.no_check:
         for mp4 in made:
             print("QA checking %s..." % os.path.basename(mp4), flush=True)
-            code = run([sys.executable, os.path.join(HERE, "qa_edit.py"), mp4, "--plan", plan], ok_codes=(0, 2))
+            meant_ = ",".join(([] if a.no_grade else ["look"]) + (["sound"] if (a.deep_clean or a.voice or (not OUTSIDE and os.path.exists(os.path.join(os.path.dirname(take), "voice_profile.json")))) else []))
+            code = run([sys.executable, os.path.join(HERE, "qa_edit.py"), mp4, "--plan", plan] + (["--source-check", src_q, "--intended=" + meant_] if os.path.exists(src_q) else []), ok_codes=(0, 2))
             print("QA %s: %s (read %s)" % (os.path.basename(mp4), "PASS" if code == 0 else "FAIL", os.path.splitext(mp4)[0] + "_QA.txt"), flush=True)
     # The videos to watch, alone in one folder with names that say which is which. The edit folder is full of working
     # files with long names that OneDrive's phone app cuts off in the middle (the owner, Dec 6: "extremely difficult to know

@@ -251,7 +251,7 @@ rules_text = "\n\n".join(rules) or "No house rules were given."
 open(os.path.join(out, "house_rules.md"), "w", encoding="utf-8").write(rules_text + "\n")
 
 # ---- evidence: the check's sheet in pages a model can read
-pages = []
+pages = []; SOURCE_PAGE = 0
 sheet = os.path.join(edit, name + "_QA.jpg")
 if os.path.exists(sheet) and not SL:
     from PIL import Image
@@ -260,6 +260,13 @@ if os.path.exists(sheet) and not SL:
     page_h = int(a.sheet_width * 0.9)
     for n, y in enumerate(range(0, im.size[1], page_h)):
         p = os.path.join(out, "evidence", "sheet_page_%02d.jpg" % (n + 1)); im.crop((0, y, im.size[0], min(im.size[1], y + page_h))).save(p, quality=80); pages.append(p)
+    # the recording as it came, so a reviewer can see what the edit did to it (same kind of sheet, a frame every 10 s)
+    src_sheets = glob.glob(os.path.join(edit, "_build", base, "source", "*_QA.jpg"))
+    if src_sheets:
+        im = Image.open(src_sheets[0]).convert("RGB"); k = a.sheet_width / im.size[0]
+        im = im.resize((a.sheet_width, int(im.size[1] * k)), Image.LANCZOS)
+        p = os.path.join(out, "evidence", "sheet_page_%02d.jpg" % (len(pages) + 1)); im.crop((0, 0, im.size[0], min(im.size[1], page_h))).save(p, quality=80); pages.append(p)
+        SOURCE_PAGE = len(pages)
 
 # ---- briefs
 def role_text(fname):
@@ -273,7 +280,8 @@ total_chars, total_imgs = 0, 0
 facts_text = json.dumps(facts, separators=(",", ":"))
 for role, fname, tier in ROLES:
     has = ["facts.json (the measurements; trust them over your impression)", "transcript.txt", "house_rules.md (settled: do not raise these)"]
-    if tier == "pictures" and pages: has.append("evidence\\sheet_page_NN.jpg (%d pages: every shot's middle frame with its numbers, then every cut as before | after)" % len(pages))
+    if tier == "pictures" and pages: has.append("evidence\\sheet_page_NN.jpg (%d pages: every shot's middle frame with its numbers, then every cut as before | after%s)" % (
+        len(pages), "; page %02d is THE SOURCE as it came, before any editing: compare the edit with it" % SOURCE_PAGE if SOURCE_PAGE else ""))
     if role == "qa": has.append("findings_<role>.json from the other experts, when they are there: confirm, overrule or add, and give the final verdict")
     body = ("%s\n\n## This review\nYou are one of several independent reviewers. You did not make this video. Judge the work, never the speaker's performance "
             "unless a line is unusable.\nYou cannot play the video or hear it: you have measurements%s. Say so when a judgement would need eyes or ears on the real thing.\n\n"
@@ -285,7 +293,9 @@ for role, fname, tier in ROLES:
             "Do not guess at equipment or surroundings, and give no advice about them.\n"
             "- facts.json holds the check's own lines (PASS, WARN, FAIL). The owner has read them. Do not hand one back as a finding: raise it only when you add "
             "what to do about it in this edit.\n"
-            "- Ask of every fault: did the edit cause it, or was it in the recording? facts.json under source says what the editor did to the picture and the sound.\n"
+            "- Ask of every fault: did the edit cause it, or was it in the recording? facts.json under source says what the editor did to the picture and the sound, "
+            "and the check's lines that start 'against the source' compare the two.\n"
+            "- If you have no pictures you cannot judge the picture, and you can never judge how it sounds: do not write findings about either from the numbers alone.\n"
             "- A finding the house rules settle is set aside and wastes the owner's time: leave it out.\n"
             "- Save your reply as findings_%s.json in this folder.\n") % (
                 role_text(fname), " and still frames" if tier == "pictures" and pages else " only", "\n".join("- " + h for h in has),
