@@ -1,5 +1,23 @@
 TAKE EDITOR
 ===========
+
+THE WINDOW (the easy way: nothing to drag, nothing to type)
+  Double-click "Take Editor" on the desktop (or "Take Editor.bat" in this folder). In the window:
+    1. Take: pick one from the list. It shows every video take in Documents\Teleprompter, newest first.
+       "Choose a file..." is for a take kept somewhere else.
+    2. What to do: Make the video / Make it, then fix what this PC can fix by itself /
+       Make it, fix it, then have my AI review it. The last one shows a Yes / No box saying what would be sent
+       before anything is made, and nothing is sent on No.
+    3. Tick Wide, Tall or both. Pick the look (yours, another one, or none). Tick "Noisy room" for a fan or traffic.
+    4. Press "Make the video". The line above the button says what it is doing and for how long. "Stop" stops it.
+    5. When it is done: Watch the wide one, Watch the tall one, Open its folder, What the check found,
+       What was fixed, Review this edit with my AI (its own window, with Send and Don't send),
+       Send it to another editor (writes the timeline for Resolve, Premiere, Final Cut, Kdenlive or Shotcut).
+  A take that already has a video shows the Watch buttons straight away.
+  It is TakeEditor.cs, compiled in memory by TakeEditor.ps1 each time it starts (no .exe). It runs the same programs
+  as the .bat files described below, which all still work. What it remembers (the last take and ticks) is in
+  %LOCALAPPDATA%\TakeEditor\window.txt. Not in the window yet: the podcast (in the Teleprompter: menu > Build the
+  podcast), tuning a look (Teleprompter: menu > Picture > Look), pickups and hand-made cuts (command line).
 The editor for teleprompter takes: the first-pass video edit (make_edit.py, Edit Take.bat), the check, the fix
 loop, the review by experts, the looks, the voice tools and the podcast builder. It sits in a folder named
 TakeEditor beside the Teleprompter folder and uses the same Blender and tts folders (found beside it).

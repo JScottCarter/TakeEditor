@@ -74,7 +74,10 @@ if a.ai != "off" and not a.yes:
     print("AGENT   what:      the captions and the measurements%s. No video or sound file." % (
           ", and small still frames of the video (and up to 6 full-size frames for each picture reviewer that cannot judge from the small ones)" if a.ai_tier == "pictures" else ""))
     print("AGENT   how much:  at most %d tokens of reading a review%s (your AI plan or bill counts these)" % (int(a.token_budget), ", and a second smaller look" if int(a.ai_rounds) > 1 else ""))
-    try: ans_ = input("AGENT send it when the time comes? Type y and Enter for yes, or n and Enter to go on with no AI: ").strip().lower()
+    try:
+        if os.environ.get("TAKEEDITOR_WINDOW"):          # the Take Editor window asks with a Yes / No box and answers on this program's input
+            print("AGENT ASK send it when the time comes?", flush=True); ans_ = sys.stdin.readline().strip().lower()
+        else: ans_ = input("AGENT send it when the time comes? Type y and Enter for yes, or n and Enter to go on with no AI: ").strip().lower()
     except EOFError: ans_ = ""
     if ans_ != "y":
         a.ai = "off"; print("AGENT no AI will be used in this run: nothing leaves this PC.", flush=True)
