@@ -163,11 +163,13 @@ ap.add_argument("--fade", type=float, default=0.08, help="audio fade at each cut
 ap.add_argument("--cut", help="stretches to remove, in take seconds: 45.6-51.1[,70.2-71.0] (jump cuts, short audio fades)")
 ap.add_argument("--crop", help="x,y,w in take pixels: the 16:9 window to keep (height = w*9/16), enlarged to full frame")
 ap.add_argument("--clean", action="store_true", help="run voice_clean.py on the voice (EQ, air, room tone) before mixing")
+ap.add_argument("--deep-clean", action="store_true", help="as --clean, with the room noise taken out by DeepFilterNet first (a noisy room)")
 ap.add_argument("--srt")
 ap.add_argument("--burn", action="store_true", help="also draw the --srt captions into the picture (like Clipchamp's captions)")
 ap.add_argument("--still", type=float, action="append", default=[])
 ap.add_argument("--no-render", action="store_true")
 a = ap.parse_args(argv)
+if a.deep_clean: a.clean = True
 
 import json
 plan = json.load(open(a.plan, encoding="utf-8")) if a.plan else None
@@ -316,9 +318,9 @@ if a.clean:
     py = os.path.join(tts, ".venv", "Scripts", "python.exe") if tts else "python"
     cleaned = os.path.join(build, name + "_voice_clean.wav")
     prof = os.path.join(os.path.dirname(take), "voice_profile.json")      # the Sound check's settings for the mic of these takes
-    r = subprocess.run([py, os.path.join(HERE, "voice_clean.py"), voice, cleaned, "--lufs", str(a.lufs)] + (["--profile", prof] if os.path.exists(prof) else []),
+    r = subprocess.run([py, os.path.join(HERE, "voice_clean.py"), voice, cleaned, "--lufs", str(a.lufs)] + (["--profile", prof] if os.path.exists(prof) else []) + (["--deep"] if a.deep_clean else []),
                        capture_output=True, text=True)
-    print("EDIT " + (r.stdout.strip() or r.stderr.strip()[-300:]))
+    for ln_ in (r.stdout.strip() or r.stderr.strip()[-300:]).splitlines(): print("EDIT " + ln_)
     if r.returncode == 0:
         voice = cleaned
         if GAINS:

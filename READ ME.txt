@@ -107,6 +107,14 @@ FIRST-PASS EDIT (Edit Take.bat, or in the Teleprompter: menu > Takes > Make the 
      further back never softens your face. Your whole head (hair, ears, glasses) is held at your face's depth so the
      blur cannot eat your hair. Only the stretches each camera is used for are graded.
   5. Sound. Clipped peaks are rebuilt, then -14 LUFS with a -1.5 dB limiter.
+     A noisy room (a fan, a heater, traffic): make_edit.py <take> --deep-clean takes the room out of the voice
+     with DeepFilterNet first (free, MIT / Apache-2.0, runs on this PC, sends nothing anywhere), then does the
+     usual clean-up. Measured Dec 8: hiss and hum 18 dB under the voice came out 50 dB under it; the editor's
+     own noise step reaches 34. It does not take echo out from under the words (it only shortens the tail in the
+     pauses): a bare room still needs something soft in it, or a closer microphone. Not judged by ear yet.
+     The program is ..\TakeEditor_tools\deepfilter\deep-filter.exe (or set TAKEEDITOR_DEEPFILTER); without it
+     the build says so and carries on with the usual noise step. Also: edit_podcast.py --deep-clean, and
+     voice_clean.py --deep [--deep-limit 30] (the most it may turn the room down, dB).
   6. The check. qa_edit.py looks at the middle of every shot and both sides of every cut, reads the sound and the
      captions, and writes <take>_16x9_QA.txt (PASS / WARN / FAIL with times) and <take>_16x9_QA.jpg (every shot and
      every cut, failures boxed in red). It measures lip sync in the finished video (<take>_16x9_lips_cam1.jpg shows
@@ -243,6 +251,9 @@ HAND THE EDIT TO ANOTHER EDITOR (export_timeline.py)
   Kdenlive), an EDL (anything), the captions, and the voice as two WAVs (finished, and cut but untreated). --raw
   points at the camera files instead of the graded ones. Check the first shots' size and position after importing.
   Sound fixed elsewhere comes back with: make_edit.py <take> --voice <fixed.wav> (same length).
+  The files are written by the editor itself. OpenTimelineIO's own library (which could also write Kdenlive and
+  Final Cut X files) cannot be used on this PC: Smart App Control blocks its unsigned part (tried Dec 8). For
+  Kdenlive and Shotcut use mlt_render.py --project-only instead.
 
 RENDER THE EDIT WITH FFMPEG INSTEAD OF BLENDER (ffmpeg_render.py)
   python ffmpeg_render.py <edit folder> [--shape 16x9] [--cpu] [--raw] [--compare]

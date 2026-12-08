@@ -29,7 +29,21 @@ ap.add_argument("--air", type=float, default=1.0)
 ap.add_argument("--tone", type=float, default=-62.0)
 ap.add_argument("--profile")
 ap.add_argument("--blend", action="store_true", help="the audio is a two-mic blend: use the profile's blend settings")
+ap.add_argument("--deep", action="store_true", help="take the room noise out with DeepFilterNet first (for a noisy room; needs deep-filter.exe)")
+ap.add_argument("--deep-limit", type=float, default=30.0, help="the most DeepFilterNet may turn the room down, dB (100 = all of it)")
 a = ap.parse_args()
+DEEP_DONE = False
+if a.deep:
+    import os, sys
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import voice_chain as vc
+    x_, sr_ = vc.read_wav(a.inp)
+    y_, why = vc.deep_filter(x_, sr_, a.deep_limit)
+    if why: print("voice_clean: %s. Carrying on with the usual noise step." % why)
+    else:
+        n0, n1 = vc.measure(x_, sr_)["snr"], vc.measure(y_, sr_)["snr"]
+        a.inp = a.out + ".deep.wav"; vc.write_wav(a.inp, y_, sr_); DEEP_DONE = True
+        print("voice_clean: DeepFilterNet took the room down (voice over the room: %.0f dB before, %.0f dB after)" % (n0, n1))
 
 if a.profile:
     import json, os, sys
@@ -38,6 +52,7 @@ if a.profile:
     p = json.load(open(a.profile, encoding="utf-8"))
     p = p["blend"]["profile"] if a.blend and isinstance(p.get("blend"), dict) and p["blend"].get("profile") else p.get("profile", p)
     x, sr = vc.read_wav(a.inp)
+    if DEEP_DONE: p = dict(p, noise=0.0)          # the room is already down: not twice
     y = vc.master(vc.process(x, sr, p), sr, a.lufs)
     vc.write_wav(a.out, y, sr)
     print("voice_clean: sound check profile, %.1f -> %.1f LUFS, peak %.1f dBFS" % (vc.loudness(x, sr), vc.loudness(y, sr), 20 * np.log10(np.abs(y).max() + 1e-9)))

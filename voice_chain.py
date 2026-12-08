@@ -148,6 +148,37 @@ def design(m, warmth=0.0, bright=0.0, presence=0.0, mid=0.0, punch=0.0, drive=0.
                 tone=-66 if m["silent_pauses"] else 0)
 
 
+def find_deep_filter():
+    """DeepFilterNet's program (deep-filter.exe, MIT / Apache-2.0): TAKEEDITOR_DEEPFILTER, or ..\\TakeEditor_tools\\deepfilter"""
+    import glob, os, shutil
+    here = os.path.dirname(os.path.abspath(__file__))
+    env = os.environ.get("TAKEEDITOR_DEEPFILTER", "").strip().strip('"')
+    c = [env] + glob.glob(os.path.join(here, "..", "TakeEditor_tools", "deepfilter", "deep-filter*.exe")) + [shutil.which("deep-filter") or ""]
+    return next((os.path.abspath(p) for p in c if p and os.path.isfile(p)), None)
+
+
+def deep_filter(x, sr, limit_db=30.0):
+    """Room noise taken out by DeepFilterNet (a small neural network, on the processor, about five times faster than
+    the recording runs). Measured Dec 8 on this project's test take: hiss and hum 18 dB under the voice came out 50 dB
+    under it (the Wiener step in reduce_noise reaches 34). It does not take echo out from under the words; it only
+    shortens the tail in the pauses. limit_db: the most it may turn the room down (100 = all of it, which leaves dead
+    silent pauses). Returns (the sound, None), or (x unchanged, the reason it could not run)."""
+    import os, subprocess, tempfile
+    from scipy.signal import resample_poly
+    exe = find_deep_filter()
+    if not exe: return x, "DeepFilterNet was not found (it should be in the TakeEditor_tools\\deepfilter folder beside the TakeEditor folder)"
+    with tempfile.TemporaryDirectory() as d:
+        x48 = resample_poly(x, 48000, sr) if sr != 48000 else x          # its model is made for 48 kHz
+        write_wav(os.path.join(d, "v.wav"), x48, 48000)
+        try: r = subprocess.run([exe, "-D", "-a", "%g" % limit_db, "-o", os.path.join(d, "o"), os.path.join(d, "v.wav")], capture_output=True, text=True, timeout=3600)
+        except Exception as e: return x, "DeepFilterNet could not be started (%s)" % e
+        if r.returncode or not os.path.exists(os.path.join(d, "o", "v.wav")): return x, "DeepFilterNet stopped: %s" % ((r.stderr or r.stdout or "no reason given").strip()[-200:])
+        y, _ = read_wav(os.path.join(d, "o", "v.wav"))
+    if sr != 48000: y = resample_poly(y, sr, 48000)
+    y = np.pad(y, (0, max(0, len(x) - len(y))))[:len(x)]
+    return y, None
+
+
 def reduce_noise(x, sr, amount):
     """Wiener filter with a soft floor: turns the room down by `amount` dB between and under words"""
     if amount < 0.5: return x

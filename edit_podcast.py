@@ -169,6 +169,7 @@ ap.add_argument("--gap", type=float, default=0.6)
 ap.add_argument("--lead", type=float, default=0.5); ap.add_argument("--hold", type=float, default=0.6)
 ap.add_argument("--fade", type=float, default=0.06)
 ap.add_argument("--clean", action="store_true")
+ap.add_argument("--deep-clean", action="store_true", help="as --clean, with the room noise taken out by DeepFilterNet first (a noisy room)")
 ap.add_argument("--profile")
 ap.add_argument("--no-trim", action="store_true"); ap.add_argument("--script")
 ap.add_argument("--no-blend", action="store_true")
@@ -181,6 +182,7 @@ ap.add_argument("--bed"); ap.add_argument("--bed-db", type=float, default=-24.0)
 ap.add_argument("--target", default="7-9")
 ap.add_argument("--sort", action="store_true", help="order --seg files by file name (for drag-and-drop)")
 a = ap.parse_args(argv)
+if a.deep_clean: a.clean = True
 if a.sort:
     for s in list(a.seg):      # dropped music files are not takes
         b = os.path.basename(s.partition("@")[0]).lower()
@@ -269,7 +271,7 @@ if a.clean:
     src = master
     if profile:
         src = os.path.join(build, name + "_raw.wav"); write_wav(src, raw)
-    r = subprocess.run([py, os.path.join(HERE, "voice_clean.py"), src, cleaned, "--lufs", str(a.lufs)] + (["--profile", profile] if profile else []) + (["--blend"] if profile and blended == len(segs) else []),
+    r = subprocess.run([py, os.path.join(HERE, "voice_clean.py"), src, cleaned, "--lufs", str(a.lufs)] + (["--profile", profile] if profile else []) + (["--blend"] if profile and blended == len(segs) else []) + (["--deep"] if a.deep_clean else []),
                        capture_output=True, text=True)
     if r.returncode == 0 and os.path.exists(cleaned):
         os.replace(cleaned, master); y = read_wav(master)

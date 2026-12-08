@@ -47,6 +47,7 @@ ap.add_argument("--redo", action="store_true", help="make the plan's steps again
 ap.add_argument("--out", help="the edit folder (default: <takes>\\..\\edit). A new folder keeps an earlier edit to compare with")
 ap.add_argument("--no-tighten", action="store_true", help="leave every pause as recorded")
 ap.add_argument("--no-check", action="store_true", help="skip the quality check at the end")
+ap.add_argument("--deep-clean", action="store_true", help="a noisy room: take the room noise out of the voice with DeepFilterNet (needs deep-filter.exe in ..\\TakeEditor_tools\\deepfilter)")
 a = ap.parse_args()
 if not a.look: a.look = active_look()
 elif not os.path.isfile(a.look): a.look = os.path.join(HERE, "looks", a.look + ("" if a.look.endswith(".json") else ".json"))
@@ -297,7 +298,8 @@ for take in a.takes:
             cmd += ["--vignette=%g,%g" % (look["Vignette"], look.get("Vignette Feather", 50))]
         if shape == "9x16": cmd += ["--burn"]
         # the Sound check's settings for this mic and room (EQ, compression, air), saved beside the takes
-        if os.path.exists(os.path.join(os.path.dirname(take), "voice_profile.json")): cmd += ["--clean"]
+        if a.deep_clean: cmd += ["--deep-clean"]        # a noisy room: DeepFilterNet first, then the usual clean-up
+        elif os.path.exists(os.path.join(os.path.dirname(take), "voice_profile.json")): cmd += ["--clean"]
         run(blend(*cmd))
         made.append(os.path.join(edit, base + "_" + shape + ".mp4"))
     if not a.no_check:
