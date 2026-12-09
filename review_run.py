@@ -120,7 +120,7 @@ if not os.path.exists(os.path.join(rnd, "facts.json")):
     if subprocess.call(cmd): sys.exit("REVIEW the measurements for the reviewers could not be put together: the line above says why. Nothing was sent.")
 # The sound engineer cannot hear: it could only hand the check's sound lines back (Dec 7: "use a better microphone" on a studio video).
 # It runs only when named (--experts, or "ai_experts" in the settings).
-experts = [e.strip() for e in a.experts.split(",")] if a.experts else [e for e in ORDER if e != "sound-engineer" and (a.tier == "pictures" or TIERS[e] == "text")]
+experts = [e.strip() for e in a.experts.split(",")] if a.experts else [e for e in ORDER if e not in ("sound-engineer", "showrunner") and (a.tier == "pictures" or TIERS[e] == "text")]
 bad = [e for e in experts if e not in TIERS]
 if bad: sys.exit("REVIEW no such expert: %s (there are: %s)" % (", ".join(bad), ", ".join(ORDER)))
 pages = sorted(os.listdir(os.path.join(rnd, "evidence"))) if os.path.isdir(os.path.join(rnd, "evidence")) else []
@@ -471,6 +471,27 @@ for e in ORDER:
                       "evidence": f.get("evidence", ""), "source_limit": yes_(f.get("source_limit")),
                       "house_rule": settled(f), "action": act})
 all_f.sort(key=lambda f: f["t0"])
+try: FACTS_ = json.load(open(os.path.join(rnd, "facts.json"), encoding="utf-8"))
+except (OSError, ValueError): FACTS_ = {}
+_fig = lambda s_: set(re.sub(r"\s+", "", m_).lstrip("+").lower() for m_ in re.findall(r"[+-]?\d+(?:\.\d+)?\s*(?:ms|dB|kHz|LUFS)\b|\b0\.\d\d\b", s_))
+CHECK_FIGS_ = [_fig(str(l_[1])) for l_ in (FACTS_.get("check") or {}).get("lines", []) if isinstance(l_, (list, tuple)) and len(l_) > 1 and l_[0] in ("WARN", "FAIL", "INFO")]
+NO_LOOK_ = not (((FACTS_.get("source") or {}).get("what_the_editor_did") or {}).get("look_applied", True))
+# Each reviewer keeps to its own job. On Dec 8 the colorist asked for a pickup and the picture editor rewrote a caption:
+# copies of the copy editor's finding with a slightly different fix, which then counted as a disagreement.
+LANES_ = {"colorist": ("look_tweak", "cam2_tweak"), "picture-editor": ("shot_size", "shot_camera", "move_shot_change"),
+          "copy-editor": ("cut", "uncut", "caption_text", "caption_break", "caption_time", "trim_pause", "pickup_needed")}
+for f in all_f:
+    ty_ = f["action"]["type"]
+    if ty_ != "none" and f["by"][0] in LANES_ and ty_ not in LANES_[f["by"][0]]: f["lane"] = True
+    if ty_ == "shot_size":          # the size the shot already has is no change (seen Dec 8: "medium" asked for a medium shot, counted as a disagreement)
+        now_ = next((s_.get("size") for s_ in FACTS_.get("shots", []) if s_.get("t0", 0) - 0.05 <= f["action"].get("t", -1) < s_.get("t1", 0)), None)
+        if now_ and now_ == f["action"].get("size"): f["action"] = {"type": "none", "was": f["action"]}
+    if ty_ in ("look_tweak", "cam2_tweak") and NO_LOOK_:
+        f["action"] = {"type": "none", "was": f["action"]}; f["no_look"] = True
+    if f["action"]["type"] == "none" and not f.get("no_look"):
+        mine_ = _fig(f["what"])
+        # one unit figure (160 ms, 3.9 dB) or two bare ones (0.36 and 0.42) from the same check line: the check said it first
+        if any(len([x for x in mine_ & c_ if not x.startswith("0.") or x[-1].isalpha()]) >= 1 or len(mine_ & c_) >= 2 for c_ in CHECK_FIGS_): f["repeat"] = True
 rank = {"fail": 0, "warn": 1, "note": 2}
 merged, said_twice = [], 0
 for f in all_f:
@@ -478,7 +499,7 @@ for f in all_f:
     # disagreement: both stay, marked, and neither is applied (until Dec 7 the first one won and the other vanished).
     if any(g["by"] == f["by"] and g["action"] == f["action"] and g["t0"] == f["t0"] and g["what"] == f["what"] for g in merged): said_twice += 1; continue
     ty = f["action"]["type"]
-    peers = [g for g in merged if ty != "none" and g["action"]["type"] == ty and not g["house_rule"] and not f["house_rule"] and near(f, g) and same_fix(g["action"], f["action"]) is not None]
+    peers = [g for g in merged if ty != "none" and not f.get("lane") and not g.get("lane") and g["action"]["type"] == ty and not g["house_rule"] and not f["house_rule"] and near(f, g) and same_fix(g["action"], f["action"]) is not None]
     m = next((g for g in peers if same_fix(g["action"], f["action"]) and f["by"][0] not in g["by"]), None)
     if m:
         m["by"] += f["by"]; m["what"] += "  |  " + f["by"][0] + ": " + f["what"]
@@ -489,7 +510,7 @@ for f in all_f:
     merged.append(f)
 for f in merged:
     t = f["action"]["type"]
-    f["group"] = ("settled" if f["house_rule"] else "limit" if f["source_limit"] else "person" if t == "none" else "disagree" if f.get("disagree")
+    f["group"] = ("settled" if f["house_rule"] else "lane" if f.get("lane") else "repeat" if f.get("repeat") else "nolook" if f.get("no_look") else "limit" if f["source_limit"] else "person" if t == "none" else "disagree" if f.get("disagree")
                   else "yes" if ACTIONS[t].get("words") else "auto")
 FAILED = sorted(set(invalid) | set(r_["expert"].split(" ")[0] for r_ in globals().get("log", []) if not r_.get("ok")))
 L = ["# Review, round %d" % a.round, "", "Verdicts: " + (", ".join("%s: %s" % kv for kv in verdicts.items()) or "none"), ""]
@@ -500,12 +521,15 @@ if not verdicts:
     sys.exit("REVIEW no reviewer gave a usable answer (%s), so there is no review. Nothing in the edit was changed. Details: %s"
              % (", ".join(FAILED) or "none was asked", os.path.join(rnd, "review_log.json")))
 json.dump({"verdicts": verdicts, "findings": merged, "no_answer": FAILED}, open(os.path.join(rnd, "findings.json"), "w", encoding="utf-8"), indent=1)
-for g, title in (("auto", "The editor can fix these itself"), ("yes", "These need your yes (they change the words)"),
+for g, title in (("auto", "The editor will try these (one it has no safe way to make, or that makes the check worse, is reported and not kept)"), ("yes", "These need your yes (they change the words)"),
                  ("disagree", "The reviewers disagree: different fixes for the same place. Neither is applied; pick one"),
                  ("person", "For a person: no listed fix"), ("limit", "The recording itself (camera, room or the read): software cannot fix these"),
-                 ("settled", "Set aside, not acted on: the house rules already settle these")):
+                 ("nolook", "Asked for a change to the look, but this video has no look: the picture is as it was recorded. Pick a look in the Take Editor if you want it changed"),
+                 ("settled", "Set aside, not acted on: the house rules already settle these"),
+                 ("repeat", "Set aside: a reviewer only repeated a line of the check (read the check for these)"),
+                 ("lane", "Set aside: outside that reviewer's job (the reviewer whose job it is was asked too)")):
     fs = [f for f in merged if f["group"] == g]
-    if g in ("disagree", "settled") and not fs: continue
+    if g in ("disagree", "settled", "nolook", "repeat", "lane") and not fs: continue
     L += ["## %s (%d)" % (title, len(fs))] + ["- %s %s [%s, %s%s] %s" % (mmss(f["t0"]), f["severity"].upper(), "+".join(f["by"]), f["action"]["type"],
           "".join(" %s=%s" % (k, str(v).replace("\n", "/")) for k, v in f["action"].items() if k not in ("type", "was")), f["what"]) for f in fs] + [""]
 if invalid: L += ["Not readable as JSON, ignored: " + ", ".join(invalid), ""]

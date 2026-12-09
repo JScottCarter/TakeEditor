@@ -153,6 +153,11 @@ def look_at(k):
             if ey.size > 400:
                 b3, b9 = uniform_filter(ey, 3), uniform_filter(ey, 9)
                 d["sharp"] = float(np.abs(ey - b3).mean() / (np.abs(b3 - b9).mean() + 1e-4)) * 10
+                # The same measure with the eyes brought to one size first, so a recording and an enlarged edit of it can
+                # be compared (Dec 8: an upright video enlarged 1.76x read "softer" by pixel count alone, 3.9 to 2.8).
+                eyn = np.asarray(Image.fromarray((np.clip(ey, 0, 1) * 255).astype(np.uint8)).resize((160, max(8, int(160 * ey.shape[0] / ey.shape[1]))), Image.BILINEAR), np.float32) / 255.0
+                n3, n9 = uniform_filter(eyn, 3), uniform_filter(eyn, 9)
+                d["sharp_n"] = float(np.abs(eyn - n3).mean() / (np.abs(n3 - n9).mean() + 1e-4)) * 10
             else: d["sharp"] = 0.0
         d["headroom"] = f["y"] / im.shape[0]
         d["size"] = f["h"] / im.shape[0]
@@ -215,7 +220,8 @@ if shots:
     brisk = [s for i, s in enumerate(shots) if 3.0 <= run[i] < 4.0 and not soft[i] and s[2] == 1 and i < len(shots) - 1 and picks[i] is None]
     if brisk: say("WARN", "main-camera shots under 4 s (choppy) at " + ", ".join(mmss(s[0]) for s in brisk))
     longs = [s for s in shots if s[1] - s[0] > 30]
-    if longs: say("WARN", "shots over 30 s at " + ", ".join(mmss(s[0]) for s in longs))
+    if longs and len(shots) == 1: say("INFO", "one framing for the whole video: the face already fills the recording, so there is no room for a closer shot")
+    elif longs: say("WARN", "shots over 30 s at " + ", ".join(mmss(s[0]) for s in longs))
 # A shot that missed the look: brighter and flatter than every other shot of its camera (Dec 5: two graded stretches
 # one frame apart switched each other off and 19 s went out as recorded; nothing here noticed).
 if shots and len(shots) == len(M):
@@ -320,7 +326,14 @@ if len(x) > FS:
     _x = x[:FS * 300]; _sp = np.abs(np.fft.rfft(_x * np.hanning(len(_x)))) ** 2; _fq = np.fft.rfftfreq(len(_x), 1.0 / FS); _tot = _sp[(_fq >= 100) & (_fq < 8000)].sum() + 1e-20
     BANDS = [(100, 250), (250, 500), (500, 1000), (1000, 2000), (2000, 4000), (4000, 8000)]
     Q["snd"] = {"lufs": lufs, "peak": float(peak), "bands": [float(10 * np.log10(_sp[(_fq >= lo) & (_fq < hi)].sum() / _tot + 1e-12)) for lo, hi in BANDS]}
-    say("FAIL" if abs(lufs + 14) > 1.0 else "PASS", "loudness %.1f LUFS (should be -14, the level YouTube expects); the loudest moment is %.1f dB below the limit" % (lufs, -peak))
+    _lvl = os.path.join(os.path.dirname(os.path.abspath(a.video)), "_build", os.path.splitext(os.path.basename(a.video))[0] + "_level.json")
+    try: _held = json.load(open(_lvl)) if os.path.exists(_lvl) else None
+    except ValueError: _held = None
+    if _held and abs(lufs - _held["lufs"]) < 1.0 and lufs < -15:
+        say("INFO", "loudness %.1f LUFS, on purpose below the -14 YouTube expects: raising this recording further would press its loud moments down "
+                    "and change the tone of the voice. It plays %.0f dB quieter than most videos" % (lufs, -14 - lufs))
+    else:
+        say("FAIL" if abs(lufs + 14) > 1.0 else "PASS", "loudness %.1f LUFS (should be -14, the level YouTube expects); the loudest moment is %.1f dB below the limit" % (lufs, -peak))
     say("FAIL" if clipped > 20 else "PASS", "the sound never hits the limit (no distortion from loudness)" if clipped <= 20 else "the sound is too loud and distorts: %d samples are at the limit" % clipped)
     seg = [l[i:i + 300] for i in range(0, len(l) - 300, 300)]                # 30 s stretches
     lv = [np.percentile(s, 80) for s in seg if (s > -50).mean() > 0.3]
@@ -433,7 +446,7 @@ elif not vertical:
 
 # ---- the picture's own numbers, and the edit against the recording it came from
 _med = lambda key: (float(np.median([d[key] for d in M if d.get(key) is not None])) if any(d.get(key) is not None for d in M) else None)
-Q["pic"] = {k_: _med(k_) for k_ in ("skin", "rb", "rg", "sharp", "size", "headroom", "crushed")}
+Q["pic"] = {k_: _med(k_) for k_ in ("skin", "rb", "rg", "sharp", "sharp_n", "size", "headroom", "crushed")}
 Q["frame"] = [VW, VH]
 if a.source_check:
     # An edit must not leave the video worse than it came (Dec 7: a studio video came out blue, cropped and re-equalised,
@@ -453,9 +466,9 @@ if a.source_check:
                 "against the source, the face is %s: red to blue %.2f (source %.2f), brightness %.2f (source %.2f)%s" % (
                     how, p1["rb"], p0["rb"], p1["skin"], p0["skin"],
                     "" if not big else ": that is the look you picked" if "look" in meant else ": nobody asked for that, so the edit changed the picture"))
-        if p0.get("sharp") and p1.get("sharp"):
-            say("WARN" if p1["sharp"] < 0.75 * p0["sharp"] else "PASS", "against the source, sharpness around the eyes is %.1f (source %.1f)%s" % (
-                p1["sharp"], p0["sharp"], ": the edit is softer than the recording" if p1["sharp"] < 0.75 * p0["sharp"] else ""))
+        if p0.get("sharp_n") and p1.get("sharp_n"):
+            say("WARN" if p1["sharp_n"] < 0.75 * p0["sharp_n"] else "PASS", "against the source, sharpness around the eyes is %.1f (source %.1f, both measured at the same size)%s" % (
+                p1["sharp_n"], p0["sharp_n"], ": the edit is softer than the recording" if p1["sharp_n"] < 0.75 * p0["sharp_n"] else ""))
         if p0.get("size") and p1.get("size"):
             grow = p1["size"] / p0["size"]
             say("FAIL" if p1["size"] > 0.72 and grow > 1.5 else "WARN" if grow > 2.2 else "PASS",

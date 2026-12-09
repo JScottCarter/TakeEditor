@@ -42,6 +42,7 @@ ap.add_argument("--pickup", action="append", default=[], help="t0-t1=<file.mp4>[
                 "from another recording (found there by its words, or given as p0-p1 seconds in that file). Repeatable")
 ap.add_argument("--no-pause-cut", default="", help="take seconds, comma separated: a pause there is left as recorded (the fix loop: its cut made a shot too short)")
 ap.add_argument("--late-add", default="", help="1=0.03,2=-0.05: seconds added to a camera's measured picture lateness (the fix loop: what the check still measured in the finished video)")
+ap.add_argument("--max-size", choices=["wide", "medium", "close"], default="close", help="the closest shot size allowed (make_edit.py sets wide when the face already fills the recording)")
 ap.add_argument("--shot-fix", default="", help="123.4=wide,200.1=cam1: the shot holding that take second gets that size (wide, medium, close) or goes to the main camera (the review loop)")
 ap.add_argument("--join", default="", help="take seconds, comma separated: the cut there does not start a new shot. The same framing carries through it and "
                 "the picture dissolves over a few frames (a pause trimmed where a change of shot would make a shot too short)")
@@ -592,6 +593,8 @@ for p_, s in zip(shots, shots[1:]):        # a cut the shot is carried through: 
 # (4:3 inside 16:9) gets wide and medium only; a sharp full-frame source may go close as well.
 fill = max(1920 / max(1, picture[2] - picture[0]), 1080 / max(1, picture[3] - picture[1]))
 sizes = ["wide", "medium"] if fill > 1.15 else ["wide", "medium", "close", "medium"]
+if a.max_size == "wide": sizes = ["wide"]
+elif a.max_size == "medium": sizes = ["wide", "medium"]
 for t_, v_ in SHOT_FIX:                                      # a reviewer asked for the main camera here
     if v_ == "cam1":
         for s in shots:
@@ -601,10 +604,11 @@ k = {1: 0, 2: 0}
 prev_cam = None
 for s in shots:
     c = s["cam"]
+    if len(sizes) == 1 and c == prev_cam and last_size[c] and "pick" not in s: s["join"] = True
     if s.get("join") and c == prev_cam and last_size[c]: s["size"] = last_size[c]; continue
     if c != prev_cam and c == 2: k[2] = 0                     # each visit to the second camera opens wide
     size = sizes[k[c] % len(sizes)]
-    if c == prev_cam and size == last_size[c]:
+    if c == prev_cam and size == last_size[c] and len(sizes) > 1:
         k[c] += 1; size = sizes[k[c] % len(sizes)]
     s["size"] = size; last_size[c] = size; k[c] += 1; prev_cam = c
 if shots and shots[-1]["cam"] == 1 and len(shots) > 1 and not (shots[-2]["cam"] == 1 and shots[-2]["size"] == "wide"):
@@ -636,6 +640,13 @@ for s in shots:
         s["face"] = [round(float(cx)), round(float(cy)), round(float(h))]
 for p_, s in zip(shots, shots[1:]):
     if s.get("join"): s["size"], s["face"] = p_["size"], p_["face"]
+if len(sizes) == 1:      # one framing for the whole video: shots that follow each other with nothing cut between them are one shot
+    merged_ = []
+    for s in shots:
+        p_ = merged_[-1] if merged_ else None
+        if p_ and s.get("join") and abs(s["t0"] - p_["t1"]) < 0.02 and "pick" not in s and "pick" not in p_ and s.get("cam") == p_.get("cam"): p_["t1"] = s["t1"]
+        else: merged_.append(s)
+    shots[:] = merged_
 
 # ---- 6. lip sync. A webcam's picture can sit half a second behind the sound and nothing in the file says so (the
 # SlimFit's did on Dec 4; the laptop camera's did not). Measured from the lips on words that start with P, B or M.

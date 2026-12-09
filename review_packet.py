@@ -143,8 +143,12 @@ cuts = [{"t": round(et(c[0]), 2), "removed_seconds": round(c[1] - c[0], 2), "why
 secs = lambda t: (lambda h, m_, s: int(h) * 3600 + int(m_) * 60 + float(s))(*t.strip().replace(",", ".").split(":"))
 caps = []
 srt = os.path.join(edit, name + ".srt")
-if not os.path.exists(srt): srt = os.path.join(edit, base + "_16x9.srt")
-if os.path.exists(srt):
+_drawn = os.path.join(edit, "_build", name + "_cues.json")      # captions burned into the picture: kept as Blender drew them
+if not os.path.exists(srt) and os.path.exists(_drawn):
+    # until Dec 8 a tall-only video went to the reviewers with no captions and an empty transcript
+    caps = [{"t0": round(c_[0], 2), "t1": round(c_[1], 2), "lines": list(c_[2])} for c_ in json.load(open(_drawn, encoding="utf-8"))]
+elif not os.path.exists(srt): srt = os.path.join(edit, base + "_16x9.srt")
+if os.path.exists(srt) and not caps:
     for b in re.split(r"\n\s*\n", open(srt, encoding="utf-8").read().strip()):
         ls = b.strip().splitlines()
         if len(ls) >= 3 and "-->" in ls[1]:
@@ -303,6 +307,21 @@ for role, fname, tier in ROLES:
                 "Raise only: a fix that did not work, a fix that made something worse, or a new fault a fix caused. Everything in second_look.already_raised is known "
                 "and is fixed, waiting for the owner, or left to the owner: do not raise it again. No findings is a good answer.", rules_text,
                 json.dumps(SCHEMA, indent=1), "\n".join("  - %s: %s%s" % (k, ", ".join(x for x in v if x != "words") or "no fields", "  (needs the owner's yes)" if v.get("words") else "") for k, v in ACTIONS.items()), role)
+    if not facts["source"]["what_the_editor_did"]["look_applied"]:
+        body = body.replace("- If you have no pictures you cannot judge", "- No look was put on this video: the picture is the recording's own, kept on purpose. "
+                            "Brightness and colour ranges in your brief are for the owner's own camera and do not apply here; the source page is the only reference. "
+                            "Do not propose look_tweak or cam2_tweak, and do not call the face dark, bright or off-colour unless the edit differs from the source.\n"
+                            "- If you have no pictures you cannot judge", 1)
+    lane_ = {"colorist": "the look only (look_tweak, cam2_tweak). Words, captions, pauses and cuts are other reviewers' jobs: leave them out",
+             "picture-editor": "framing and shot changes only (shot_size, shot_camera, move_shot_change). Words, captions, pauses and colour are other reviewers' jobs: leave them out",
+             "copy-editor": "the words and the captions only. Framing and colour are other reviewers' jobs: leave them out"}.get(role)
+    if lane_: body = body.replace("- If you have no pictures you cannot judge", "- Your job here is " + lane_ + ".\n- If you have no pictures you cannot judge", 1)
+    body = body.replace("- If you have no pictures you cannot judge", "- The words are the owner's script, read as he meant to. Never propose cutting or rewording a complete, "
+                        "cleanly spoken sentence because of what it says or how it sells: a cut is for a stumble, a restart, a repeat, an unspoken line or dead air.\n"
+                        "- A caption line may run to 46 characters when that keeps a sentence in one caption: do not raise a line of 46 or fewer for its length.\n"
+                        "- If you have no pictures you cannot judge", 1)
+    body = body.replace("- If you have no pictures you cannot judge", "- A shot_size action must name a size different from the one the shot has now (facts.json, shots).\n"
+                        "- If you have no pictures you cannot judge", 1)
     open(os.path.join(out, "briefs", role + ".md"), "w", encoding="utf-8").write(body)
     paste = body + "\n\n## facts.json\n" + facts_text + "\n"
     open(os.path.join(out, "PASTE_%s.md" % role), "w", encoding="utf-8").write(paste)

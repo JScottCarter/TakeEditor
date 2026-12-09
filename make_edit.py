@@ -209,6 +209,13 @@ for take in a.takes:
                 print("EVALUATE %-4s %s" % ({"FAIL": "FIX", "WARN": "NOTE", "PASS": "good", "INFO": ""}.get(lv_, lv_), tx_), flush=True)
         except (OSError, ValueError, KeyError): print("EVALUATE the recording could not be evaluated, so the edit will not be compared with it", flush=True)
     cmd = [sys.executable, os.path.join(HERE, "plan_edit.py"), "--take", take, "--out", edit]
+    # A correction chosen from the evaluation: a face that already fills the recording leaves no room to go closer
+    # (Dec 8: the studio video's "medium" shot put the hair on the top edge and softened the eyes, 3.9 to 3.2).
+    try: face_ = float((json.load(open(src_q, encoding="utf-8")).get("pic") or {}).get("size") or 0)
+    except (OSError, ValueError, TypeError): face_ = 0.0
+    if face_ > 0.42:
+        cmd += ["--max-size", "wide"]
+        print("EVALUATE FIX  the face already fills %.0f%% of the picture's height, so no closer shots are made: the whole video keeps the recording's framing" % (100 * face_), flush=True)
     WARNED.clear()
     if a.cut and len(a.takes) == 1: cmd += ["--cut", a.cut]
     if a.redo: cmd += ["--redo"]
@@ -330,6 +337,7 @@ for take in a.takes:
         # No look means the picture as it came: without this edit_take.py lifts the mid-tones by 1.15 (a help for a dim
         # webcam once, and the reason a studio video came out brighter and less warm than its source, Dec 7).
         if a.no_grade: cmd += ["--gamma", "1.0"]
+        if OUTSIDE: cmd += ["--max-squash", "3"]           # a finished recording keeps its dynamics
         # the Sound check's settings for this mic and room (EQ, compression, air), saved beside the takes
         if a.deep_clean: cmd += ["--deep-clean"]        # a noisy room: DeepFilterNet first, then the usual clean-up
         elif not OUTSIDE and os.path.exists(os.path.join(os.path.dirname(take), "voice_profile.json")): cmd += ["--clean"]

@@ -148,6 +148,7 @@ ap.add_argument("--hold", type=float, default=1.0, help="still second after the 
 ap.add_argument("--out")
 ap.add_argument("--name")
 ap.add_argument("--lufs", type=float, default=-14.0)
+ap.add_argument("--max-squash", type=float, default=None, help="dB: raise the level only as far as the limiter then has to pull the loudest moments down by this much (a finished recording from somewhere else: 3)")
 ap.add_argument("--gamma", type=float, help="mid-tone lift; default 1.15, or 1.0 with --picture (already graded)")
 ap.add_argument("--plan", help="<take>_edit.json from plan_edit.py: shots, trim, cuts, subtitles")
 ap.add_argument("--shape", default="16x9", choices=["16x9", "9x16"])
@@ -297,12 +298,35 @@ voice_raw = os.path.join(build, name + "_voice_raw.wav")       # the cut as reco
 w = wave.open(voice_raw, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
 w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
 before = loudness(x, FS)
-y = limit(x * 10 ** ((a.lufs - before) / 20), FS)
-for _ in range(2):
+# Raising a quiet recording all the way pulls its loud moments down by whatever they overshoot, which flattens the
+# voice and makes the S sounds stand out (Dec 8: a studio video at -26.9 LUFS gained 3.9 dB at 4 to 8 kHz on the way to
+# -14). With --max-squash the level stops where that pulling-down reaches the given dB.
+gain_db = a.lufs - before
+over_db = 20 * math.log10(float(np.abs(x).max()) + 1e-9) + gain_db + 1.5
+capped = a.max_squash is not None and over_db > a.max_squash
+if capped:
+    # the loudest level, up to the one asked for, at which no band of the voice moves more than 1.5 dB against the
+    # recording (the same six bands qa_edit.py compares). Starts from "the limiter pulls down --max-squash dB".
+    def _bands(v):
+        v = v[:FS * 300]; sp = np.abs(np.fft.rfft(v * np.hanning(len(v)))) ** 2; fq = np.fft.rfftfreq(len(v), 1.0 / FS)
+        tot = sp[(fq >= 100) & (fq < 8000)].sum() + 1e-20
+        return np.array([10 * np.log10(sp[(fq >= lo) & (fq < hi)].sum() / tot + 1e-12) for lo, hi in ((100, 250), (250, 500), (500, 1000), (1000, 2000), (2000, 4000), (4000, 8000))])
+    _b0 = _bands(x); lo_g, hi_g = gain_db - (over_db - a.max_squash), gain_db
+    for _ in range(6):
+        mid_g = (lo_g + hi_g) / 2
+        if np.abs(_bands(limit(x * 10 ** (mid_g / 20), FS)) - _b0).max() <= 1.5: lo_g = mid_g
+        else: hi_g = mid_g
+    gain_db = lo_g
+y = limit(x * 10 ** (gain_db / 20), FS)
+for _ in range(0 if capped else 2):
     now = loudness(y, FS)
     if abs(now - a.lufs) < 0.3:
         break
     y = limit(y * 10 ** ((a.lufs - now) / 20), FS)
+if capped:
+    print("LEVEL raised %.1f dB to %.1f LUFS, not to %.0f: going further would press the loud moments down and change the tone of the voice by more than 1.5 dB"
+          % (gain_db, loudness(y, FS), a.lufs), flush=True)
+    json.dump({"lufs": loudness(y, FS), "asked": a.lufs, "max_squash": a.max_squash}, open(os.path.join(build, name + "_level.json"), "w"))
 y_plain = y; y = lift(y.copy())
 after = loudness(y, FS)
 voice = os.path.join(build, name + "_voice.wav")

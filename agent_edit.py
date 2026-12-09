@@ -346,7 +346,19 @@ def propose_review(rnd, q, folder):
                 c = next((c for c in pl.get("cuts", []) if T and abs(c[1] - T[0]) < 0.4), None)
                 i = next((i for i, s in enumerate(pl["shots"]) if c and abs(s["t0"] - c[1]) < 0.05), None)
                 if not c or not i: note = "that change of shot is not on a cut, and only a change on a cut can be taken away so far"
-                elif pl["shots"][i].get("cam", 1) != pl["shots"][i - 1].get("cam", 1): note = "that change is a turn to the other camera: it stays"
+                elif pl["shots"][i].get("cam", 1) != pl["shots"][i - 1].get("cam", 1):
+                    # A turn to the other camera stays, but it can start sooner: the reviewer saw the head already turning in
+                    # the last frames before the change (real review, Dec 8). The cut-out turn is made longer at its start,
+                    # inside the silence after the last word only.
+                    want = float(ac["t"]) - float(ac.get("to", ac["t"]))
+                    try: wl = json.load(open(pl["words"], encoding="utf-8"))["words"]
+                    except (OSError, ValueError, KeyError, TypeError): wl = None
+                    last = max([w_["t1"] for w_ in wl if w_["t1"] <= c[0] + 0.02] or [pl["shots"][i - 1]["t0"]]) if wl else None
+                    new0 = None if last is None else round(max(last + 0.08, c[0] - min(0.5, want)), 2)
+                    if want <= 0.05: note = "that change is a turn to the other camera: it stays where it is (it can only be made to come sooner)"
+                    elif new0 is None or new0 > c[0] - 0.08: note = "that turn cannot start sooner: the last word ends right before it"
+                    else: acts.append(("rv turn %.1f" % c[0], "%s: the turn at %s starts %.2f s sooner, so the head is not seen turning away: take %.2f-%.2f cut, silence only" % (
+                                       who, mm(float(ac["t"])), c[0] - new0, new0, c[0]), "plan", lambda st, a0=new0, a1=c[0]: st.update(cut=st["cut"] + ["%.2f-%.2f" % (a0, a1)])))
                 else: acts.append(("rv join %.1f" % c[1], "%s: the change of shot at %s taken away: the shot before carries through the cut (a short dissolve)" % (who, mm(float(ac["t"]))), "plan",
                                    lambda st, m=round((c[0] + c[1]) / 2, 2): st.update(join=st["join"] + [m])))
             else: note = "the editor has no control for \"%s\" yet" % ty

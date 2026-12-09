@@ -246,7 +246,9 @@ if a.words_out:
 
 # cues: break at sentence ends, then commas, keeping each cue to 2 lines of max-chars and <= 6 s
 WEAK = {"a", "an", "the", "our", "my", "his", "her", "their", "to", "of", "in", "on", "with", "and", "or", "but",
-        "that", "he", "she", "we", "i", "was", "is", "for", "at", "by", "from", "if", "when", "so"}
+        "that", "he", "she", "we", "i", "was", "is", "for", "at", "by", "from", "if", "when", "so",
+        # Dec 8, from a real review: "of it you / have been giving", "the next / steps", "but because / you did"
+        "you", "they", "this", "your", "next", "not", "as", "than", "into", "because", "have", "has", "had", "will", "can", "been", "are", "were"}
 cues, cur = [], []
 def flush(n=None):
     """Close the cue; with n, close only its first n words and carry the rest into the next cue."""
@@ -288,7 +290,7 @@ def two_lines(t):
         if len(l1) > a.max_chars + 4 or len(l2) > a.max_chars + 4:
             continue
         score = abs(len(l1) - len(l2)) - (12 if l1.endswith((",", ".", ";")) else 0) \
-            + (14 if norm(ws[i - 1]) in WEAK else 0)
+            + (14 if norm(ws[i - 1]) in WEAK else 0) + 3 * (max(0, len(l1) - a.max_chars) + max(0, len(l2) - a.max_chars))
         if best is None or score < best[0]:
             best = (score, l1 + "\n" + l2)
     if best is None:                                           # too long for two tidy lines: the most even split, never one long line

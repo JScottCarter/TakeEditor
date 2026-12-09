@@ -54,6 +54,22 @@ EVALUATE FIRST, THEN CORRECT
   measurements. No reviewer is asked how it sounds: none of them can hear. Name sound-engineer in ai_experts to
   get the numbers-only sound review back.
   Reviewing and fixing work on the tall video when an upright recording has no wide one.
+  Corrections the evaluation chooses by itself:
+    - a face that already fills more than 42% of the recording's height: no closer shots, one framing throughout
+    - a finished recording from somewhere else that is quiet: the level is raised as far as it goes without moving
+      any band of the voice more than 1.5 dB (pressing the loud moments down makes the S sounds stand out). The
+      check then says the level it reached and why it is under -14
+  What real reviews taught (Dec 8, Claude Code, two videos, six runs), now rules in the merge and the briefs:
+    - a finding that only repeats a line of the check is set aside
+    - each reviewer keeps to its job (the colorist the look, the picture editor framing and shot changes, the copy
+      editor words and captions); anything else it sends is set aside
+    - no look on the video: no look changes, and no "face too dark" against the owner's-camera ranges
+    - the words are the owner's script: no cutting a clean sentence for what it says
+    - a shot size "change" to the size the shot already has is not a change
+    - the showrunner (text only) is off unless named in ai_experts: it added nothing of its own in four runs
+    - a turn to the other camera can be made to start sooner when a reviewer sees the head already turning
+  A review costs about 5 to 9 cents a reviewer through Claude Code, most of it Claude Code's own overhead (about
+  16,000 tokens a reviewer before the packet). Four reviewers on a 98 s video: about $0.27.
 
 WITH THE TELEPROMPTER OR ON ITS OWN
   The Take Editor window is the one place to make, review and fix a video. Double-click "Take Editor" to use it
