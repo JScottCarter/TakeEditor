@@ -320,8 +320,7 @@ for role, fname, tier in ROLES:
                         "cleanly spoken sentence because of what it says or how it sells: a cut is for a stumble, a restart, a repeat, an unspoken line or dead air.\n"
                         "- A caption line may run to 46 characters when that keeps a sentence in one caption: do not raise a line of 46 or fewer for its length.\n"
                         "- If you have no pictures you cannot judge", 1)
-    if kind_ == "tall": body = body.replace("- If you have no pictures you cannot judge", "- This is the tall video: its captions are drawn on the picture, up to 40 characters a line and up to three lines. Three lines is not a fault.
-- If you have no pictures you cannot judge", 1)
+    if kind_ == "tall": body = body.replace("- If you have no pictures you cannot judge", "- This is the tall video: its captions are drawn on the picture, up to 40 characters a line and up to three lines. Three lines is not a fault.\n- If you have no pictures you cannot judge", 1)
     body = body.replace("- If you have no pictures you cannot judge", "- A shot_size action must name a size different from the one the shot has now (facts.json, shots).\n"
                         "- If you have no pictures you cannot judge", 1)
     open(os.path.join(out, "briefs", role + ".md"), "w", encoding="utf-8").write(body)
