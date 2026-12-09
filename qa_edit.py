@@ -242,7 +242,10 @@ seen = [(i, d) for i, d in enumerate(M) if d.get("skin") is not None]
 if seen:
     sk = np.array([d["skin"] for _, d in seen])
     dark = [i for i, d in seen if d["skin"] < 0.36]; hot = [i for i, d in seen if d["skin"] > 0.62 or d["top"] > 0.92]
-    for i in dark + hot: bad.add(i)
+    try: _s00 = (json.load(open(a.source_check, encoding="utf-8")).get("pic") or {}).get("skin") if a.source_check else None
+    except (OSError, ValueError): _s00 = None
+    if not (_s00 is not None and abs(float(np.median([d["skin"] for _, d in seen])) - _s00) < 0.04):      # as in the recording: not marked red on the sheet
+        for i in dark + hot: bad.add(i)
     say("INFO", "face brightness: middle %.2f, from %.2f to %.2f (good is 0.42 to 0.52)" % (np.median(sk), sk.min(), sk.max()))
     # A face as bright as it is in the recording is not the edit's fault: it is said, and left to the owner (a look can lift it).
     try: _s0 = (json.load(open(a.source_check, encoding="utf-8")).get("pic") or {}).get("skin") if a.source_check else None

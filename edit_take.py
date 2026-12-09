@@ -679,6 +679,26 @@ if a.burn and a.srt:
     capfont = bpy.data.fonts.load(fpath, check_existing=True) if os.path.exists(fpath) else None
     if capfont: capfont.pack()
     blocks = srt_cues(a.srt)
+    H, W = sc.render.resolution_y, sc.render.resolution_x
+    if H > W:
+        # The tall frame holds about 40 letters a line, fewer than the caption file's 42. Until Dec 8 the lines were joined
+        # and Blender wrapped them wherever they ran out ("...of it you have been / giving"), so the picture did not show
+        # the breaks the caption file, the check and the reviewers saw. Now the lines are broken here, at phrase ends.
+        _weak = {"a", "an", "the", "our", "my", "his", "her", "their", "to", "of", "in", "on", "with", "and", "or", "but", "that", "he", "she", "we", "i",
+                 "was", "is", "for", "at", "by", "from", "if", "when", "so", "you", "they", "this", "your", "next", "not", "as", "than", "into", "because",
+                 "have", "has", "had", "will", "can", "been", "are", "were"}
+        def _tall(lines, maxc=40):
+            if all(len(l_) <= maxc for l_ in lines): return list(lines)
+            ws = " ".join(lines).split(); n = len(ws); L = sum(len(w_) for w_ in ws) + n - 1
+            want = max(2, -(-L // maxc)); best = None
+            import itertools
+            for brk in itertools.combinations(range(1, n), min(want, n) - 1):
+                parts = [" ".join(ws[i_:j_]) for i_, j_ in zip((0,) + brk, brk + (n,))]
+                sc_ = (max(len(p_) for p_ in parts) - min(len(p_) for p_ in parts)) + sum(40 * max(0, len(p_) - maxc) for p_ in parts) \
+                    + sum(14 for p_ in parts[:-1] if p_.split()[-1].strip(",.;:").lower() in _weak) - sum(12 for p_ in parts[:-1] if p_.endswith((",", ".", ";", ":")))
+                if best is None or sc_ < best[0]: best = (sc_, parts)
+            return best[1] if best else list(lines)
+        blocks = [(t0, t1, _tall(lines)) for t0, t1, lines in blocks]
     # the captions as drawn, for ffmpeg_render.py: a tall-only build has no caption file of its own to read them from
     json.dump([[t0, t1, list(lines)] for t0, t1, lines in blocks], open(os.path.join(build, name + "_cues.json"), "w", encoding="utf-8"))
     H, W = sc.render.resolution_y, sc.render.resolution_x
@@ -686,13 +706,13 @@ if a.burn and a.srt:
     for k, (t0, t1, lines) in enumerate(blocks):
         f0, f1 = 1 + int(round(t0 * fps)), 1 + int(round(t1 * fps))
         c = sed.strips.new_effect("cap%03d" % k, "TEXT", channel=4, frame_start=f0, length=max(4, f1 - f0))
-        c.text = " ".join(lines) if vertical else "\n".join(lines)   # vertical: one block, wrapped to the narrow frame
+        c.text = "\n".join(lines)
         if capfont: c.font = capfont
         c.font_size = int(round(W * 0.045 if vertical else H * 0.044)); c.color = (1, 1, 1, 1)
         c.use_box, c.box_color, c.box_margin = True, (0.03, 0.04, 0.05, 0.62), 0.012
         if hasattr(c, "box_roundness"): c.box_roundness = 0.5
         c.use_shadow, c.shadow_color, c.shadow_blur, c.shadow_offset = True, (0, 0, 0, 0.5), 0.5, 0.01
-        c.wrap_width = 0.92 if vertical else 0.9
+        c.wrap_width = 0.97 if vertical else 0.9      # vertical: the lines are already broken to fit; this only catches a very wide word
         c.location = (0.5, 0.162 if vertical else 0.07)            # vertical: below the chin, above the app's buttons
         c.anchor_x, c.anchor_y = "CENTER", "BOTTOM"; c.alignment_x = "CENTER"
     print("EDIT burned in %d caption cues" % len(blocks))
