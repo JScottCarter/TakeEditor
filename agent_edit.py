@@ -382,7 +382,9 @@ def propose_review(rnd, q, folder):
             else: note = "it is yours to do (record the line again, then use --pickup)"
         except (KeyError, ValueError, TypeError): note = "its numbers could not be read"
         if note: left.append("%s (you said yes): %s" % (d.get("ask", ty), note))
+    seen_ = set(); acts = [x for x in acts if not (x[0] in seen_ or seen_.add(x[0]))]      # two reviewers, the same fix: once
     return acts, left
+NO_DECIDE = bool(os.environ.get("TAKEEDITOR_NO_DECIDE"))    # tests: never open the yes / no window (it waits for a person)
 
 
 def propose(q, folder):
@@ -390,6 +392,31 @@ def propose(q, folder):
     f = files(folder); pl = json.load(open(f["plan"], encoding="utf-8"))
     segs = json.load(open(f["segs"]))["segs"] if os.path.exists(f["segs"]) else None
     acts = []
+    # The look turns too much of the picture solid black (a check FAIL): on a copy of the look, lift Blacks and Shadows a
+    # step a round until it passes, at most 50 above the look's own values and never above 0. The look file is not
+    # changed. (Dec 9, real review: the colorist asked for Blacks -70 to -35; the reviewers' limit of 15 left the fault.)
+    blk = max(q.get("black") or 0, (q.get("black_all") or 0) * 0.30 / 0.35)      # two cameras fail over 30%, the whole picture over 35%
+    if blk > 0.30 and "--no-grade" not in extra:
+        try:
+            lk_ = next((extra[i_ + 1] for i_, v_ in enumerate(extra[:-1]) if v_ == "--look"), None) or next((v_.split("=", 1)[1] for v_ in extra if v_.startswith("--look=")), None)
+            if lk_ and not os.path.isfile(lk_): lk_ = os.path.join(HERE, "looks", lk_ if lk_.endswith(".json") else lk_ + ".json")
+            if not lk_:
+                try: nm_ = open(os.path.join(HERE, "looks", "_active.txt"), encoding="utf-8").read().strip() or "evening"
+                except OSError: nm_ = "evening"
+                lk_ = os.path.join(HERE, "looks", nm_ + ".json")
+            lj_ = json.load(open(lk_, encoding="utf-8-sig"))
+            own = {k_: float(lj_.get(k_, 0)) for k_ in ("Blacks", "Shadows")}
+            now_ = {k_: float(state["ltweak"].get(k_, own[k_])) for k_ in own}
+            step_ = 50 if blk > 0.40 else 20                   # far over: the whole allowance at once, not three renders
+            new_ = {k_: min(now_[k_] + step_, own[k_] + 50, max(0.0, now_[k_])) for k_ in own}
+            if any(new_[k_] > now_[k_] + 0.5 for k_ in own):
+                def fn(st, new_=new_, own=own):
+                    st["ltweak"] = dict(st["ltweak"], **new_)
+                    for k_ in own: st["orig"].setdefault(k_, own[k_])
+                acts.append(("black %d %d" % (round(new_["Blacks"]), round(new_["Shadows"])),
+                             "the look turns %.0f%% of the picture solid black (too much fails the check): on a copy of the look, Blacks %g -> %g and Shadows %g -> %g. Your look file is not changed; the whole take is graded again"
+                             % (100 * max(q.get("black") or 0, q.get("black_all") or 0), now_["Blacks"], new_["Blacks"], now_["Shadows"], new_["Shadows"]), "render", fn))
+        except (OSError, ValueError, TypeError): pass
     c = q.get("cams")
     if c and c["off"] and c["b2"] > 0.05:
         new = round(min(1.4, max(0.8, state["lift"] * c["b1"] / c["b2"])), 3)
@@ -500,7 +527,8 @@ while True:
             if acts: limit = max(limit, n + 1)
     if not acts and a.ask and waiting and not asked:      # what changes the words: the owner's yes or no, in a window
         asked = True; dp_ = os.path.join(waiting_round, "decisions.json")
-        if not os.path.exists(dp_):
+        if not os.path.exists(dp_) and NO_DECIDE: say("%d thing(s) wait for your yes (the window was not opened: test run)" % len(waiting))
+        elif not os.path.exists(dp_):
             say("%d thing(s) wait for your yes: a window is open for your answers" % len(waiting))
             subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "review_decide.ps1"), waiting_round])
         if os.path.exists(dp_):

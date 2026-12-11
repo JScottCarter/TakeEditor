@@ -657,6 +657,24 @@ def srt_cues(path):
                 cues[i - 1][2][-1] += " " + " ".join(have[:n]); c[2] = list(fx["lines"])
             elif 0 < n <= 3 and want == have[:-n] and i + 1 < len(cues):     # its last words belong to the caption after
                 cues[i + 1][2][0] = " ".join(have[-n:]) + " " + cues[i + 1][2][0]; c[2] = list(fx["lines"])
+            # The other way round (real review, Dec 9: "which" stranded at the end of one caption, wanted at the start of
+            # the next): the fix has up to three words more, and they are the neighbour's last or first words. They move over.
+            elif -3 <= n < 0 and i > 0 and want[-n:] == have and wl(cues[i - 1][2])[n:] == want[:-n] and len(wl(cues[i - 1][2])) > -n:
+                left_ = -n; pl_ = cues[i - 1][2]
+                while left_ and pl_:
+                    w_ = pl_[-1].split(); k_ = min(left_, len(w_)); pl_[-1] = " ".join(w_[:-k_]); left_ -= k_
+                    if not pl_[-1]: pl_.pop()
+                c[2] = list(fx["lines"])
+            elif -3 <= n < 0 and i + 1 < len(cues) and want[:len(have)] == have and wl(cues[i + 1][2])[:-n] == want[len(have):] and len(wl(cues[i + 1][2])) > -n:
+                left_ = -n; nl_ = cues[i + 1][2]
+                while left_ and nl_:
+                    w_ = nl_[0].split(); k_ = min(left_, len(w_)); nl_[0] = " ".join(w_[k_:]); left_ -= k_
+                    if not nl_[0]: nl_.pop(0)
+                c[2] = list(fx["lines"])
+            # A short caption that only finishes the sentence (up to five words) is taken into this one: one caption, shown
+            # until the short one would have ended (real review, Dec 9: "being honest with him." alone on the screen).
+            elif -5 <= n < 0 and i + 1 < len(cues) and want[:len(have)] == have and wl(cues[i + 1][2]) == want[len(have):]:
+                c[2] = list(fx["lines"]); c[1] = cues[i + 1][1]; del cues[i + 1]
             else: print("EDIT caption fix at %.1f not applied: it would change the words" % fx["t"], flush=True)
         if "t0" in fx and "t1" in fx:
             e0, e1 = edit_time(fx["t0"] - SRT_START), edit_time(fx["t1"] - SRT_START)

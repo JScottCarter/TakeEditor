@@ -192,9 +192,14 @@ if plan and shots:
                         "--out", rj, "--sheet", os.path.join(folder, "%s_lips_cam%d.jpg" % (name, cam))], capture_output=True, text=True)
         try: r = json.load(open(rj, encoding="utf-8")); sync.append((cam, r["late"] if r["depth"] >= 2.5 else None, r["words"], r["depth"]))
         except (OSError, ValueError, KeyError): sync.append((cam, None, 0, 0.0))
+    # A reading on few words with a clarity just over the line is not evidence (Dec 9: the same take read "cannot measure"
+    # at clarity 2.35 to 2.48 in eight builds and "+413 ms, FAIL" at 2.51 in the ninth). Under 20 words it needs clarity 3.
+    weak = {c_: l_ for c_, l_, n_, d_ in sync if l_ is not None and n_ < 20 and d_ < 3.0}
+    sync = [(c_, None if c_ in weak else l_, n_, d_) for c_, l_, n_, d_ in sync]
     Q["sync"] = [[c_, l_, n_, d_] for c_, l_, n_, d_ in sync]
     for cam, late, n, depth in sync:
-        if late is None: say("WARN", "lip sync on camera %d could not be measured (%d words, clarity %.1f): watch it" % (cam, n, depth))
+        if late is None and cam in weak: say("WARN", "lip sync on camera %d could not be measured well enough to trust (%d words, clarity %.1f; the weak reading was %+.0f ms): watch it" % (cam, n, depth, weak[cam] * 1000))
+        elif late is None: say("WARN", "lip sync on camera %d could not be measured (%d words, clarity %.1f): watch it" % (cam, n, depth))
         elif abs(late) > 0.07 and not __import__("re").search(r"_take_\d+", os.path.basename(plan.get("take", "_take_0"))):
             # a finished recording from somewhere else: its sync is its maker's. A dozen words is thin evidence to move it on.
             say("WARN", "the lips measure %+.0f ms %s the sound (%d words). This take was not recorded here, so nothing was moved: "
@@ -273,6 +278,7 @@ if seen:
                 s1, s2, ": one camera's face is out of focus or much softer" if soft else ""))
             k1 = np.median([d["crushed"] for i, d in enumerate(M) if shots[i][2] == 1]); k2_ = np.median([d["crushed"] for i, d in enumerate(M) if shots[i][2] == 2])
             say("FAIL" if max(k1, k2_) > 0.30 else "PASS", "black in the picture: camera 1 %.0f%%, camera 2 %.0f%% (over 30%% on either fails)" % (100 * k1, 100 * k2_))
+            Q["black"] = float(max(k1, k2_))
     tight = [i for i, d in seen if d["headroom"] < 0.055]             # the face finder's box stops below the top of his hair
     for i in tight: bad.add(i)
     say("FAIL" if tight else "PASS", "room above the head in every shot" if not tight
@@ -293,8 +299,13 @@ for pi_, e0_, e1_ in joins:
     say(lvl, "pickup %d at %s, picture against the take around it: face brightness %.2f against %.2f, red to blue %.2f against %.2f, sharpness %.1f against %.1f" % (
         pi_ + 1, mmss(e0_), d["skin"], b0, d["rb"], r0, d["sharp"], s0_))
 cr = np.array([d["crushed"] for d in M])
+try: _k0 = (json.load(open(a.source_check, encoding="utf-8")).get("pic") or {}).get("crushed") if a.source_check else None
+except (OSError, ValueError): _k0 = None
+Q["black_all"] = float(np.median(cr))
 say("FAIL" if np.median(cr) > 0.35 else "WARN" if np.median(cr) > 0.25 else "PASS",
-    "%.0f%% of the picture is pure black with no detail (more than 35%% is too dark)" % (100 * np.median(cr)))
+    "%.0f%% of the picture is pure black with no detail (more than 35%% is too dark)%s" % (100 * np.median(cr),
+    "" if _k0 is None or np.median(cr) <= 0.25 else (": the recording itself has %.0f%%, so the look does this. A lighter look, or No look, suits this recording better" % (100 * _k0)
+                                                    if np.median(cr) > _k0 + 0.10 else ": the recording itself has %.0f%%, so it was recorded this dark" % (100 * _k0))))
 turned = [i for i, (b, f) in enumerate(P) if not b["face"] or not f["face"]]
 if shots:
     say("FAIL" if turned else "PASS", "every cut has a face on both sides" if not turned
