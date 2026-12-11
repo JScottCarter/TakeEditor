@@ -467,6 +467,23 @@ def overlaps(c0, c1):
 # phrase 0.25 s). The cut comes out of the middle of the silence and is hidden under a change of shot.
 # A pause he holds on purpose stays: only one a full second over natural goes. The longest go first, and none is
 # taken if it would leave a stretch under --min-piece between two cuts (a flurry of short shots is worse than a pause).
+# a line he started again (take_srt found it: the same words twice where the script has them once). The first try
+# goes, from the silence before it to the silence before the second, and the pause left is a natural one.
+restarts = wd.get("restarts") or []
+for r0, r1, _txt in restarts:
+    if r1 <= start or r0 >= end: continue
+    keep = 0.65 if word_before(r0 - 0.05)[-1:] in ".?!" else 0.45
+    pa = [p for p in pauses if abs(p[1] - r0) <= 0.5]; pb = [p for p in pauses if abs(p[1] - r1) <= 0.6]
+    c0, c1 = r0 - 0.03, r1 - 0.03
+    if pa:
+        p = min(pa, key=lambda p: abs(p[1] - r0)); c0 = p[0] + min(keep, p[1] - p[0]) * 0.45
+    if pb:
+        p = min(pb, key=lambda p: abs(p[1] - r1)); c1 = p[1] - min(keep, p[1] - p[0]) * 0.55
+    c0, c1 = round(max(c0, start), 2), round(min(c1, end), 2)
+    if c1 - c0 > 0.3:
+        cuts.append([c0, c1, "restart"])
+        print("PLAN a line was started again: the first try is cut out (%.2f-%.2f s of the take): \"%s\"" % (c0, c1, _txt[:80]))
+
 dead = []
 if not a.no_tighten:
     for p0, p1 in pauses:
@@ -505,6 +522,17 @@ if cam2:
             return (round(p0 + keep * 0.45, 2), round(p1 - keep * 0.55, 2))
         g = gap_before(i) if i else start
         return (g, g)
+    # a second-camera mark inside a try that is cut out marks nothing: the line before it and the second try join up
+    for r0, r1, _txt in restarts:
+        _sp = []
+        for s0, s1 in cam2["spans"]:
+            if s1 <= r0 or s0 >= r1: _sp.append([s0, s1]); continue
+            if s0 < r0: _sp.append([s0, r0])
+            if s1 > r1: _sp.append([r1, s1])
+        cam2["spans"] = []
+        for s in sorted(_sp):
+            if cam2["spans"] and abs(cam2["spans"][-1][1] - r0) < 1e-6 and abs(s[0] - r1) < 1e-6: cam2["spans"][-1][1] = s[1]
+            else: cam2["spans"].append(s)
     for s0, s1 in cam2["spans"]:
         if s1 <= start or s0 >= end: continue
         into = switch_at(s0) if s0 > start + 0.5 else (start, start)
@@ -524,6 +552,17 @@ for _, c0, c1, was in sorted(dead, reverse=True):
     if was < 2.0 and any(s0 < c0 and c1 < s1 for s0, s1 in cam2_spans): continue
     if was < 2.5 and not any(s0 < c0 and c1 < s1 for s0, s1 in cam2_spans) and hand_at(c1): continue   # the new shot would open on a hand at his face
     cuts.append([c0, c1, "pause"])
+# a turn to the other camera that falls in or against a restart cut is the same cut: one cut, the camera changes at its end
+for R_ in [c for c in cuts if c[2] == "restart"]:
+    for c in [c for c in cuts if c is not R_ and c[0] < R_[1] + 0.05 and R_[0] - 0.05 < c[1]]:
+        R_[0], R_[1] = min(R_[0], c[0]), max(R_[1], c[1]); cuts.remove(c)
+    _in = [s for s in switches if s[0] < R_[1] + 0.05 and R_[0] - 0.05 < s[1]]
+    if _in:
+        switches = [s for s in switches if s not in _in] + [(R_[0], R_[1], _in[-1][2])]; switches.sort()
+    for sp in cam2_spans:
+        if R_[0] - 0.05 <= sp[0] <= R_[1] + 0.05: sp[0] = R_[1]
+        if R_[0] - 0.05 <= sp[1] <= R_[1] + 0.05: sp[1] = R_[0]
+    cam2_spans = [sp for sp in cam2_spans if sp[1] - sp[0] > 0.5]
 cuts.sort()
 in_cam2 = lambda t: any(c0 - 1e-6 <= t < c1 for c0, c1 in cam2_spans)
 
@@ -743,6 +782,8 @@ norm = lambda w: re.sub(r"[^a-z0-9']", "", w.lower().replace("\u2019", "'"))
 notes = ["NOTES for %s" % base, ""]
 if wd.get("not_said"):
     notes += ["Script lines that were not spoken (left out of the captions):"] + ['  "%s"' % t for t in wd["not_said"]] + [""]
+if wd.get("restarts"):
+    notes += ["Lines started again. The first try was cut out; listen to the join:"] + ['  %7.2f-%7.2f  "%s"' % (r[0], r[1], r[2]) for r in wd["restarts"]] + [""]
 notes += ["Cuts (take seconds):"] + (["  %7.2f-%7.2f  %5.2f s  %s" % (c[0], c[1], c[1] - c[0], c[2]) for c in cuts] or ["  none"]) + [""]
 _hc = [sh["t0"] for sh in shots[1:] if sh.get("cam", 1) != 2 and hand_at(sh["t0"])]
 if _hc: notes += ["Shots that open with a hand at his face (they hide a cut or a camera change, so they could not move):"] + ["  %7.2f" % t for t in _hc] + [""]

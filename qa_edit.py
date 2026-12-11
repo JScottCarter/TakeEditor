@@ -218,6 +218,10 @@ if shots:
     for i in range(len(shots)): grp.append(grp[-1] if i and soft[i] else i)
     run = [sum(l for l, g in zip(lens, grp) if g == grp[i]) for i in range(len(shots))]
     say("INFO", "shots: average %.1f s, shortest %.1f s, longest %.1f s" % (np.mean(lens), min(lens), max(lens)))
+    for c_, w_ in zip(plan.get("cuts", []), plan.get("cut_why", [])) if plan else []:
+        if w_ == "restart":
+            t_ = c_[0] - plan["start"] - sum(min(k[1], c_[0]) - k[0] for k in plan["cuts"] if k[0] < c_[0])
+            say("INFO", "a line was started again in the recording: the first try (%.1f s) is cut out at %d:%04.1f. Listen to that join" % (c_[1] - c_[0], t_ // 60, t_ % 60))
     short = [(i, s) for i, s in enumerate(shots) if run[i] < 3.0 and i < len(shots) - 1 and picks[i] is None]   # a pickup is as long as its words
     for i, s in short: bad.add(i)
     Q["short"] = [[s[0], s[1]] for _, s in short]
