@@ -380,6 +380,7 @@ if len(x) > FS:
     longest = max(quiet, key=lambda q: q[1] - q[0]) if quiet else (0, 0)
     dead = [q for q in quiet if q[1] - q[0] > 1.8]
     Q["dead"] = [[float(q[0]), float(q[1])] for q in dead]
+    Q["pauses"] = [[float(q[0]), float(q[1])] for q in quiet if q[1] - q[0] >= 0.9]      # a reviewer may order any of these shortened
     # a pause held for effect can run two seconds; past 2.5 s nobody is holding it
     say("FAIL" if longest[1] - longest[0] > 2.5 else "WARN" if dead else "PASS", "no dead air (longest pause %.1f s at %s)" % (longest[1] - longest[0], mmss(longest[0])) if not dead
         else "dead air: %d pause(s) over 1.8 s, the longest %.1f s at %s; also at %s" % (

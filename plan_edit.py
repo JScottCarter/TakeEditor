@@ -604,6 +604,15 @@ for t0, t1, why, cam in pieces:
 for n_, pk in enumerate(pickups):          # the pickup is its own shot, in the place of the stretch it replaces
     shots.append({"t0": pk["t0"], "t1": pk["t1"], "why": "pickup", "cam": 1, "pick": n_})
 shots.sort(key=lambda s: s["t0"])
+# A reviewer ordered a change of shot moved (123.4=move:130.2, take seconds). It is done as told when no cut sits on the
+# change and both shots keep at least a second; the fix loop's check of shot lengths comes after.
+for t_, v_ in SHOT_FIX:
+    if not v_.startswith("move:"): continue
+    to_ = float(v_[5:])
+    for p_, s in zip(shots, shots[1:]):
+        if abs(s["t0"] - t_) < 0.4 and abs(p_["t1"] - s["t0"]) < 0.02 and p_["t0"] + 1.0 < to_ < s["t1"] - 1.0 and "pick" not in s and "pick" not in p_:
+            print("PLAN the change of shot at %.2f s moved to %.2f s (asked)" % (s["t0"], to_), flush=True)
+            p_["t1"] = s["t0"] = round(to_, 2); s["why"] += ", moved as asked"; break
 JOIN = [float(v) for v in a.join.split(",") if v.strip()]
 
 

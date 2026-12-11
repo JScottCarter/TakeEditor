@@ -297,8 +297,10 @@ def propose_review(rnd, q, folder):
             if ty in ("shot_size", "shot_camera"):
                 T = to_take(float(ac["t"]) + 0.05, segs)
                 v = str(ac.get("size", "")).lower() if ty == "shot_size" else ("cam1" if "1" in str(ac.get("camera")) else "")
-                if v == "cam1": note = "not done: on a camera 2 line the speaker is turned to that camera, and the main camera then shows a turned face (tried Dec 6: the check failed). A person decides"
-                elif not T or v not in ("wide", "medium", "close"): note = "not a shot the editor can change that way"
+                # The reviewer is the expert and has seen the frames: its order is carried out. (Until Dec 11 a move to the main
+                # camera was refused here because one such move failed the check on Dec 6. The check after the build still
+                # throws the round away if the face turns out to be turned.)
+                if not T or v not in ("wide", "medium", "close", "cam1"): note = "not a shot the editor can change that way"
                 else: acts.append(("rv shot %.1f %s" % (T[0], v), "%s: the shot at %s -> %s" % (who, mm(float(ac["t"])), "main camera" if v == "cam1" else v), "render",
                                    lambda st, e="%.2f=%s" % (T[0], v): st.update(shot=st["shot"] + [e])))
             elif ty == "caption_break":
@@ -330,9 +332,13 @@ def propose_review(rnd, q, folder):
                 else: acts.append(("rv gain %.1f" % A[0], "%s: %+.1f dB on %s to %s" % (who, db, mm(float(ac["t0"])), mm(float(ac["t1"]))), "render",
                                    lambda st, e=[round(A[0], 2), round(B[0], 2), db]: st.update(gain=st["gain"] + [e])))
             elif ty == "trim_pause":
-                t = float(ac["t"]); d = next(((e0, e1) for e0, e1 in q.get("dead", []) if e0 - 1.5 <= t <= e1 + 1.5), None)
+                # The reviewer's order is enough: any pause the check measured (0.9 s and up) is shortened when asked, down
+                # to the 0.65 s every trimmed pause keeps. Until Dec 11 only dead air over 1.8 s was touched.
+                t = float(ac["t"]); d = next(((e0, e1) for e0, e1 in q.get("dead", []) if e0 - 1.5 <= t <= e1 + 1.5), None) or \
+                    min([(e0, e1) for e0, e1 in q.get("pauses", []) if e0 - 1.0 <= t <= e1 + 1.0], key=lambda p_: abs((p_[0] + p_[1]) / 2 - t), default=None)
                 c = dead_fix(d[0], d[1], segs) if d else None
-                if not c: note = "the check did not measure a silence over 1.8 s there, so nothing was cut"
+                if c and c[1] - c[0] < 0.15: c = None
+                if not c: note = "the check measured no pause of 0.9 s or more there, so there is nothing to shorten"
                 else: acts.append(("dead %.1f" % to_take(d[0] + 0.02, segs)[0], "%s: dead air at %s trimmed: take %.2f-%.2f cut, silence only" % (who, mm(d[0]), c[0], c[1]), "plan",
                                    lambda st, c0=c[0], c1=c[1]: st.update(cut=st["cut"] + ["%.2f-%.2f" % (c0, c1)])))
             elif ty == "uncut":
@@ -345,7 +351,12 @@ def propose_review(rnd, q, folder):
                 T = to_take(float(ac["t"]) + 0.05, segs); pl = json.load(open(f["plan"], encoding="utf-8"))
                 c = next((c for c in pl.get("cuts", []) if T and abs(c[1] - T[0]) < 0.4), None)
                 i = next((i for i, s in enumerate(pl["shots"]) if c and abs(s["t0"] - c[1]) < 0.05), None)
-                if not c or not i: note = "that change of shot is not on a cut, and only a change on a cut can be taken away so far"
+                if not c or not i:
+                    # not on a cut: the change is moved to where the reviewer said
+                    T2 = to_take(float(ac.get("to", ac["t"])), segs)
+                    if not T or not T2 or T[1] != T2[1] or abs(T2[0] - T[0]) < 0.3: note = "that change of shot cannot be moved there (a cut lies between, or it is already there)"
+                    else: acts.append(("rv move %.1f" % T[0], "%s: the change of shot at %s moved to %s" % (who, mm(float(ac["t"])), mm(float(ac["to"]))), "render",
+                                       lambda st, e="%.2f=move:%.2f" % (T[0] - 0.05, T2[0]): st.update(shot=st["shot"] + [e])))
                 elif pl["shots"][i].get("cam", 1) != pl["shots"][i - 1].get("cam", 1):
                     # A turn to the other camera stays, but it can start sooner: the reviewer saw the head already turning in
                     # the last frames before the change (real review, Dec 8). The cut-out turn is made longer at its start,
