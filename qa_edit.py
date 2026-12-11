@@ -285,8 +285,18 @@ if seen:
             Q["black"] = float(max(k1, k2_))
     tight = [i for i, d in seen if d["headroom"] < 0.055]             # the face finder's box stops below the top of his hair
     for i in tight: bad.add(i)
+    def _src_cut(i):
+        # in the recording itself: the face box of that shot reaches the top of its camera's own picture
+        try:
+            s_ = plan["shots"][i]; H_ = (plan["cam2"]["size"] if s_.get("cam") == 2 else plan["size"])[1]
+            return len(plan["shots"]) == len(shots) and s_["face"][1] - s_["face"][2] / 2 < 0.03 * H_
+        except (TypeError, KeyError, IndexError): return False
+    src_ = sorted(set(shots[i][2] for i in tight if _src_cut(i))) if shots else []
+    if src_: Q["head_cut_in_recording"] = src_
     say("FAIL" if tight else "PASS", "room above the head in every shot" if not tight
-        else "the head touches the top of the frame at " + ", ".join(mmss(mids[i]) for i in tight[:12]))
+        else "the head touches the top of the frame at " + ", ".join(mmss(mids[i]) for i in tight[:12])
+        + ("" if not src_ else ": on camera %s the recording itself cuts the head off (the camera pointed too low). No edit can put it back; "
+           "tilt that camera up before the next take" % " and ".join(str(c_) for c_ in src_)))
     big = [i for i, d in seen if d["size"] > (0.50 if vertical else 0.66)]
     if big: say("WARN", "the head fills most of the frame at " + ", ".join(mmss(mids[i]) for i in big[:12]))
 # a pickup beside the take: another day's light and seat. Its face against the main camera's shots either side.
@@ -456,8 +466,37 @@ if os.path.exists(srt):
                 if (j - i) >= 150: runs.append((i / 100.0, (j - i) / 100.0))
                 i = j
             else: i += 1
+        # What is said there? Without the words a reader of this check can only guess (Dec 11: a line said twice was
+        # reported as "a caption that starts late", by the check and by every reviewer). Heard on this PC, a few seconds.
+        heard_ = {}
+        try:
+            if runs:
+                from math import gcd
+                from scipy.signal import resample_poly
+                from transformers import pipeline as _pl
+                import torch as _t
+                _asr = _pl("automatic-speech-recognition", model="openai/whisper-small.en", device=0 if _t.cuda.is_available() else -1)
+                g_ = gcd(FS, 16000); _w = lambda s_: re.sub(r"[^a-z0-9' ]", "", s_.lower()).split()
+                for t_, d_ in runs[:6]:
+                    c0_, c1_ = max(0.0, t_ - 0.3), min(length, t_ + d_ + 0.3)
+                    clip_ = resample_poly(x[int(c0_ * FS):int(c1_ * FS)], 16000 // g_, FS // g_).astype(np.float32)
+                    txt_ = _asr({"raw": clip_, "sampling_rate": 16000})["text"].strip()
+                    hw_ = _w(txt_)
+                    if len(hw_) < 2: continue
+                    again_ = None
+                    for c in cues:                              # the same words in a caption within half a minute
+                        cw_ = _w(c[2])
+                        if abs(c[0] - t_) < 30 and len(hw_) >= 3 and any(cw_[i_:i_ + 3] == hw_[j_:j_ + 3] for i_ in range(len(cw_) - 2) for j_ in range(len(hw_) - 2)):
+                            again_ = c[0]; break
+                    heard_[t_] = (txt_, again_)
+        except Exception as e_: print("QA could not listen to the speech with no caption (%s)" % str(e_).splitlines()[0][:120])
+        if heard_: Q["heard_with_no_caption"] = [{"t": t_, "heard": h_[0], "same_words_in_caption_at": h_[1]} for t_, h_ in heard_.items()]
+        def _run(t_, d_):
+            h_ = heard_.get(t_)
+            return "%.1f s at %s" % (d_, mmss(t_)) + ("" if not h_ else ' (heard there: "%s"%s)' % (h_[0][:90],
+                "" if h_[1] is None else "; the caption at %s has the same words, so the line is most likely said twice and one try should be cut" % mmss(h_[1])))
         say("FAIL" if runs else "PASS", "no speech without a caption" if not runs else
-            "speech with no caption: " + ", ".join("%.1f s at %s" % (d_, mmss(t_)) for t_, d_ in runs[:10]))
+            "speech with no caption: " + ", ".join(_run(t_, d_) for t_, d_ in runs[:10]))
     except NameError: pass
 elif not vertical:
     say("WARN", "no captions file beside the video (%s.srt)" % name)

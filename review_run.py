@@ -319,6 +319,18 @@ def run_api(e):
     return out
 
 
+# A review of a video made before the editor last changed reports faults the editor may already mend (Dec 11: two paid
+# reviews of a video built before a fix, both listing the fault the fix removes).
+if not a.merge_only:
+    try:
+        _v = max(glob.glob(os.path.join(edit, "*_16x9.mp4")) + glob.glob(os.path.join(edit, "*_9x16.mp4")), key=os.path.getmtime)
+        _c = max(os.path.getmtime(os.path.join(HERE, f_)) for f_ in ("take_srt.py", "plan_edit.py", "edit_take.py", "grade_take.py", "make_edit.py", "pause_trim.py"))
+        if os.path.getmtime(_v) < _c:
+            print("REVIEW NOTE: this video was made %s, before the editor was last changed (%s). The review may list faults the editor now fixes by itself. "
+                  "To review the editor's current work, make the video again first, then review that one."
+                  % (time.strftime("%b %d %H:%M", time.localtime(os.path.getmtime(_v))), time.strftime("%b %d %H:%M", time.localtime(_c))), flush=True)
+    except (ValueError, OSError): pass
+
 if not a.merge_only:
     todo = [e for e in experts if not os.path.exists(os.path.join(rnd, "findings_%s.json" % e))]
     skip = [e for e in experts if e not in todo]
@@ -492,6 +504,26 @@ for f in all_f:
         mine_ = _fig(f["what"])
         # one unit figure (160 ms, 3.9 dB) or two bare ones (0.36 and 0.42) from the same check line: the check said it first
         if any(len([x for x in mine_ & c_ if not x.startswith("0.") or x[-1].isalpha()]) >= 1 or len(mine_ & c_) >= 2 for c_ in CHECK_FIGS_): f["repeat"] = True
+# The check measured that a camera's own picture cuts the head off. Every reviewer then reports it for every shot
+# (Dec 11: eight lines for one fact about the recording). Those are the recording, and they are one finding.
+_hc = next((str(l_[1]) for l_ in (FACTS_.get("check") or {}).get("lines", []) if isinstance(l_, (list, tuple)) and len(l_) > 1 and "the recording itself cuts the head off" in str(l_[1])), "")
+HEADCAMS_ = set(re.findall(r"\d", _hc.split("on camera", 1)[1].split("the recording", 1)[0])) if _hc else set()
+def _head_cut(f):
+    if not HEADCAMS_ or f["action"]["type"] != "none": return False
+    w_ = f["what"].lower()
+    if not (re.search(r"\b(head|hair)\b", w_) and re.search(r"clip|cut off|cuts off|cropped|touch|headroom|frame edge|top of the frame|at the top", w_)): return False
+    if re.search(r"\b(cut|jump|glitch)\b.*\b(wide to|no visible reason)", w_): return False
+    sh_ = next((s_ for s_ in FACTS_.get("shots", []) if s_.get("t0", 0) - 0.3 <= f["t0"] < s_.get("t1", 0)), None)
+    return bool(sh_) and any(("camera %s" % c_) in str(sh_.get("source", "")) for c_ in HEADCAMS_)
+_first = None
+for f in list(all_f):
+    if not _head_cut(f): continue
+    if _first is None:
+        _first = f; f["source_limit"] = True; f["severity"] = "fail"; f["_at"] = [f["t0"]]
+        f["what"] = "The top of his head is cut off in the second camera's shots. The camera's own picture cuts it off (it pointed too low), so no edit can put it back. Tilt that camera up before the next take."
+    else:
+        _first["by"] += [b_ for b_ in f["by"] if b_ not in _first["by"]]; _first["_at"].append(f["t0"]); all_f.remove(f)
+if _first: _first["what"] += " Shots at " + ", ".join(mmss(t_) for t_ in sorted(set(round(t_, 1) for t_ in _first.pop("_at")))) + "."
 rank = {"fail": 0, "warn": 1, "note": 2}
 merged, said_twice = [], 0
 for f in all_f:

@@ -408,6 +408,15 @@ for k, wd in enumerate(words):
             cut = len(cur)
             while cut > 3 and norm(words[cur[cut - 1]]) in WEAK:
                 cut -= 1
+            # He pauses at the end of a phrase. A clear pause in the last few words is a better place to break than
+            # the last word that fits ("...on this continent / a new nation", not "...a new / nation": Dec 11).
+            def _gap(c):
+                j = cur[c] if c < len(cur) else k + 1
+                return times[j][0] - times[cur[c - 1]][1] if j < len(times) else 9.0
+            _c = [c for c in range(max(3, len(cur) - 4), len(cur) + 1) if norm(words[cur[c - 1]]) not in WEAK]
+            if _c:
+                best_ = max(_c, key=_gap)
+                if _gap(best_) >= 0.15 and _gap(best_) > _gap(cut) + 0.08: cut = best_
             flush(cut)
     elif wd.endswith((",", ";", ":")) and len(txt) > a.max_chars * 1.1:
         flush()

@@ -101,8 +101,9 @@ if len(vids) > 1:
     sys.exit("PACKET this folder holds the videos of %d takes (%s). It needs to know which one. In the Teleprompter: pick the take, then press Review this edit. With a .bat file or the command line: add the take's name (--take <name>)."
              % (len(vids), ", ".join(os.path.basename(v)[:-len(a.shape) - 5] for v in vids)))
 qj_ = vids[0][:-4] + "_QA.json"
-if not os.path.exists(qj_) or os.path.getmtime(qj_) < os.path.getmtime(vids[0]) - 2:
-    print("PACKET %s: checking the video first (a few minutes)..." % ("this edit has no check yet" if not os.path.exists(qj_) else "the check is older than the video"), flush=True)
+_oldq = os.path.exists(qj_) and os.path.getmtime(qj_) < os.path.getmtime(os.path.join(HERE, "qa_edit.py"))     # the check itself has learned something since
+if not os.path.exists(qj_) or os.path.getmtime(qj_) < os.path.getmtime(vids[0]) - 2 or _oldq:
+    print("PACKET %s: checking the video first (a few minutes)..." % ("this edit has no check yet" if not os.path.exists(qj_) else "the check has been improved since this video was checked" if _oldq else "the check is older than the video"), flush=True)
     subprocess.call([sys.executable, os.path.join(HERE, "qa_edit.py"), vids[0], "--plan", vids[0][:-len(a.shape) - 5] + "_edit.json"])
 if not os.path.exists(qj_) or os.path.getmtime(qj_) < os.path.getmtime(vids[0]) - 2:
     sys.exit("PACKET the check of %s did not finish, so there is nothing to review yet. See the lines above." % os.path.basename(vids[0]))

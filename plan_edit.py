@@ -656,6 +656,16 @@ for t_, v_ in SHOT_FIX:
     if v_ in ("wide", "medium", "close"):
         for s in shots:
             if s["t0"] <= t_ < s["t1"]: s["size"] = v_; s["why"] += ", size asked"
+# A change of shot that changes nothing (same camera, same size, nothing cut between) reads as a glitch. Seen Dec 11:
+# a size the review asked for made two wide camera 2 shots in a row, and the reviewers then flagged the cut between them.
+_one = []
+for s in shots:
+    p_ = _one[-1] if _one else None
+    if (p_ and abs(s["t0"] - p_["t1"]) < 0.02 and s["cam"] == p_["cam"] and s.get("size") and s.get("size") == p_.get("size")
+            and "pick" not in s and "pick" not in p_ and not s.get("join")):
+        p_["t1"] = s["t1"]; print("PLAN two %s shots in a row on camera %d with nothing cut between them: made one shot (%.1f s)" % (s["size"], s["cam"], p_["t1"] - p_["t0"]), flush=True)
+    else: _one.append(s)
+shots[:] = _one
 
 for s in shots:
     if s["cam"] == 2:
