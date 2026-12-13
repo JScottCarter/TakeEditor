@@ -41,6 +41,9 @@ The check measures. It cannot judge. For that the editor can ask an AI you alrea
 - **No key is handled.** The review runs through the Claude Code program you are signed in to. The editor never
   asks for, stores or prints an API key. A paste-it-yourself route works with any other AI.
 
+- **The gate settles it.** Where two reviewers order different things for one place, the quality gate's order is
+  the one carried out, and it can stop another reviewer's order outright.
+
 A review of a two-minute video has cost about 30 cents. With the review off, the editor uses no AI at all:
 everything in "What it does" runs locally.
 
@@ -56,6 +59,13 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 -Blender "C:\Path\To\blender.
 
 Then double-click **Take Editor.bat**. Full steps, what the setup script changes, and troubleshooting are in
 [INSTALL.md](INSTALL.md).
+
+## Pictures over the talk (b-roll)
+
+**Add pictures (b-roll)** reads the captions, has the AI name the moments where a picture would tell more than a
+face, and searches Wikimedia Commons, the Library of Congress and NASA for public-domain pictures. You get a list
+of images to choose from. Nothing is downloaded or added until you approve; then the picture fills the frame and
+you carry on in a circle in the corner, in a new video beside the original, with a credits file.
 
 ## Use
 

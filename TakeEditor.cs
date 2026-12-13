@@ -42,7 +42,7 @@ namespace TakeEditorApp
         readonly Dictionary<string, string> state = new Dictionary<string, string>();
         ComboBox takeBox, lookBox; RadioButton modeMake, modeReview, modeFix, modeAll; TextBlock fixNote; CheckBox wideBox, tallBox, deepBox, pausesBox;
         TextBlock status, takeNote; ProgressBar bar; TextBox log; WrapPanel results;
-        Button makeBtn, stopBtn, wideBtn, tallBtn, folderBtn, checkBtn, fixedBtn, notesBtn, exportBtn;
+        Button makeBtn, stopBtn, wideBtn, tallBtn, folderBtn, checkBtn, fixedBtn, notesBtn, exportBtn, brollBtn;
         Process proc, reviewProc; readonly StringBuilder output = new StringBuilder(); readonly List<string> aiLines = new List<string>();
         string take, resultDir, lastStep = "", stepText = "", runMode = "", madeShapes = "", madeExtra = ""; int stepN, stepCount; bool finished, stopped; DateTime began;
         System.Windows.Threading.DispatcherTimer clock;
@@ -120,7 +120,9 @@ namespace TakeEditorApp
             notesBtn = Btn("What the review found", false, OpenNotes);
             exportBtn = Btn("Send it to another editor", false, Export);
             exportBtn.ToolTip = "Writes the cut as a timeline for DaVinci Resolve, Premiere, Final Cut, Kdenlive or Shotcut, with the sound as WAV files.";
-            foreach (var b in new[] { wideBtn, tallBtn, folderBtn, checkBtn, notesBtn, fixedBtn, exportBtn }) results.Children.Add(b);
+            brollBtn = Btn("Add pictures (b-roll)", false, Broll);
+            brollBtn.ToolTip = "An expert reads the captions and names moments for a picture. Free libraries are searched (public domain only). You choose from a list; nothing is added until you approve. The pictures you approve fill the frame while you carry on in a circle.";
+            foreach (var b in new[] { wideBtn, tallBtn, folderBtn, checkBtn, notesBtn, fixedBtn, exportBtn, brollBtn }) results.Children.Add(b);
             root.Children.Add(results);
             log = new TextBox { IsReadOnly = true, Background = Panel, Foreground = Dim, BorderThickness = new Thickness(0), FontFamily = new FontFamily("Consolas"), FontSize = 12,
                 Height = 150, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.NoWrap,
@@ -365,6 +367,7 @@ namespace TakeEditorApp
             fixedBtn.Visibility = on && FixedFile() != null ? Visibility.Visible : Visibility.Collapsed;
             notesBtn.Visibility = on && ReviewRound() != null ? Visibility.Visible : Visibility.Collapsed;
             exportBtn.Visibility = w || t ? Visibility.Visible : Visibility.Collapsed;
+            brollBtn.Visibility = w || t ? Visibility.Visible : Visibility.Collapsed;
         }
 
         // ------------------------------------------------------------------ the result buttons
@@ -425,6 +428,53 @@ namespace TakeEditorApp
                 status.Foreground = Gold; status.Text = "The review window is opening (a few seconds). It asks before anything is sent.";
             }
             catch (Exception ex) { status.Foreground = Coral; status.Text = "Could not start the review: " + ex.Message; }
+        }
+
+        // B-roll: research, then a list to approve, then (only for what was approved) a new video beside this one.
+        void Broll()
+        {
+            if (resultDir == null || python == null) return;
+            string dir = resultDir, video = Base() + (File.Exists(Out("_16x9")) ? "_16x9" : "_9x16");
+            bool have = File.Exists(System.IO.Path.Combine(dir, "broll", "broll.json")), again = false;
+            if (have)
+            {
+                var r = MessageBox.Show(this, "Pictures were already researched for this video.\n\nYes: open that list again (nothing is sent anywhere).\nNo: research again from the start.", "Add pictures (b-roll)", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes);
+                if (r == MessageBoxResult.Cancel) return;
+                again = r == MessageBoxResult.Yes;
+            }
+            if (!again && MessageBox.Show(this, "To find pictures, the captions of this video (text only: no picture, no sound) go to your AI, which names the moments and the search words. Those search words then go to Wikimedia Commons, the Library of Congress and NASA.\n\nNothing is added to the video until you approve it in the list.\n\nSend the captions?", "Send to your AI?", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            { status.Foreground = Dim; status.Text = "Nothing was sent. No pictures were looked for."; return; }
+            brollBtn.IsEnabled = false; status.Foreground = Gold; status.Text = again ? "Opening the list of pictures..." : "An expert is choosing the moments, then the libraries are searched (about a minute)...";
+            var psi = new ProcessStartInfo(python, "-u " + Q(System.IO.Path.Combine(here, "broll_run.py")) + " " + Q(dir) + " --video " + Q(video) + (again ? " --again" : " --yes"))
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = here, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            var sb = new StringBuilder();
+            try
+            {
+                var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                DataReceivedEventHandler line = (s, e) =>
+                {
+                    if (e.Data == null) return;
+                    lock (sb) sb.AppendLine(e.Data);
+                    if (e.Data.StartsWith("BROLL ")) { string t = e.Data.Substring(6); Dispatcher.BeginInvoke((Action)(() => { status.Foreground = Gold; status.Text = char.ToUpper(t[0]) + t.Substring(1); })); }
+                };
+                p.OutputDataReceived += line; p.ErrorDataReceived += line;
+                p.Exited += (s, e) => Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    brollBtn.IsEnabled = true; string all; lock (sb) all = sb.ToString().Trim();
+                    string made = System.IO.Path.Combine(dir, video + "_broll.mp4");
+                    if (all.Contains("BROLL wrote") && File.Exists(made))
+                    {
+                        status.Foreground = Green; status.Text = "Made " + video + "_broll.mp4 beside your video (the folder is open now). Your video itself is unchanged. BROLL_CREDITS.txt lists the pictures and their licences.";
+                        if (test.Count == 0) Process.Start("explorer.exe", "/select,\"" + made + "\"");
+                    }
+                    else if (all.Contains("nothing was approved") || all.Contains("Nothing approved")) { status.Foreground = Dim; status.Text = "No picture was approved, so the video stays as it is."; }
+                    else { status.Foreground = Coral; var last = all.Split('\n').Select(x => x.Trim()).LastOrDefault(x => x.Length > 0) ?? "no reason given"; status.Text = last.StartsWith("BROLL ") ? char.ToUpper(last[6]) + last.Substring(7) : "No b-roll video was made. " + last; }
+                    log.Visibility = Visibility.Visible; log.Text = all;
+                }));
+                p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine();
+            }
+            catch (Exception ex) { brollBtn.IsEnabled = true; status.Foreground = Coral; status.Text = "Could not start: " + ex.Message; }
         }
 
         void Export()

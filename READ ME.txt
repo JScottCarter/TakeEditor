@@ -20,7 +20,8 @@ THE WINDOW (the easy way: nothing to drag, nothing to type)
     4. Press "Make the video". The line above the button says what it is doing and for how long. "Stop" stops it.
     5. When it is done: Watch the wide one, Watch the tall one, Open its folder, What the check found,
        What the review found, What was fixed,
-       Send it to another editor (writes the timeline for Resolve, Premiere, Final Cut, Kdenlive or Shotcut).
+       Send it to another editor (writes the timeline for Resolve, Premiere, Final Cut, Kdenlive or Shotcut),
+       Add pictures (b-roll) (see ADD PICTURES below).
   A take that already has a video shows the Watch buttons straight away.
   It is TakeEditor.cs, compiled in memory by TakeEditor.ps1 each time it starts (no .exe). It runs the same programs
   as the .bat files described below, which all still work. What it remembers (the last take and ticks) is in
@@ -317,6 +318,29 @@ EDIT AND REVIEW IN ONE GO (Edit Take (with review).bat, or agent_edit.py --ai <p
   ai_command, ai_tier (text or pictures), ai_experts, ai_rounds, rounds, token_budget. No key ever goes in it.
   "ai": "off" means no AI anywhere: the loop uses none, and Review Edit (AI).bat says so and sends nothing.
   The example file names claude_code: copying it is not a yes, the question is still asked each run.
+
+ADD PICTURES (B-ROLL) (broll_find.py, broll_window.ps1, broll_apply.py; broll_run.py runs the three in turn)
+  In the window: "Add pictures (b-roll)", shown once a take has a video. What happens:
+    1. It asks before anything is sent. On yes, the captions (text only) go to your AI. Acting as an archive producer
+       it names the moments where a picture would tell more than your face, what to show, and the search words.
+       It may name none. The PC then runs exactly those searches in Wikimedia Commons, the Library of Congress and
+       NASA, and keeps only pictures the library marks public domain, CC0 or "no known restrictions".
+       ("broll_with_credit": true in editor_settings.json also keeps CC BY and CC BY-SA, which must be credited.)
+    2. A list opens: every moment with its pictures, each with its licence and a link to its page. Click the one you
+       want for a moment, or none. Nothing is downloaded and nothing is added until you press "Use the chosen pictures".
+    3. Only the pictures you chose are downloaded. A new video, <video>_broll.mp4, is made beside yours: the picture
+       fills the frame for that moment with a slow push in, and you carry on talking in a circle in the corner.
+       Your own video is never changed. Also written: <video>_broll.srt, BROLL_CREDITS.txt (paste it in the
+       description) and <video>_broll_check.jpg (one frame of every moment: look at it).
+  Pressing the button again offers the same list without asking the AI or the libraries anything.
+  Limits: still pictures only, no film yet. The circle is bottom right (broll_apply.py --corner left). The licence is
+  what the library states about the file; a public-domain photograph can still show a trademark or a living person,
+  so look before you publish. The Library of Congress allows few requests: it is asked slowly, and if it refuses,
+  that search goes on without it.
+  By hand:  python broll_find.py <edit folder> [--ai manual] [--with-credit]     (manual: paste PASTE_broll.md into
+            any AI, save the reply as broll\moments.json, run again with --search-only)
+            powershell -File broll_window.ps1 <edit folder>
+            python broll_apply.py <edit folder> [--corner left] [--no-render]
 
 HAND THE EDIT TO ANOTHER EDITOR (export_timeline.py)
   python export_timeline.py <edit folder> [--shape 16x9] [--raw] [--take <name>]
