@@ -52,6 +52,19 @@ ap.add_argument("--force-wide", action="store_true", help="make the wide video f
 ap.add_argument("--deep-clean", action="store_true", help="a noisy room: take the room noise out of the voice with DeepFilterNet (needs deep-filter.exe in ..\\TakeEditor_tools\\deepfilter)")
 a = ap.parse_args()
 LOOK_GIVEN = bool(a.look)
+if a.look and a.look.lower().startswith("style:"):
+    # One of the five starting styles, fitted to this take (fit_look.py): its colour balanced, the style put on, the
+    # exposure set from the face. Fitted once for a take and kept, so every round of the fix loop uses the same look.
+    _st = a.look.split(":", 1)[1].strip().lower()
+    if not a.takes or not os.path.isfile(a.takes[0]): sys.exit("Give me a take: make_edit.py <take.mp4>.")
+    _tk = os.path.abspath(a.takes[0])                        # several takes at once: all get the look fitted to the first
+    _lf = os.path.join(os.environ.get("LOCALAPPDATA", os.path.dirname(_tk)), "Teleprompter", "fitted_looks", os.path.splitext(os.path.basename(_tk))[0], _st.capitalize() + ".json")
+    if not os.path.isfile(_lf) or os.path.getmtime(_lf) < os.path.getmtime(_tk):
+        print("LOOK fitting the %s style to this take (about a minute)..." % _st, flush=True)
+        _r = subprocess.run([sys.executable, os.path.join(HERE, "fit_look.py"), _tk, "--style", _st, "--out", _lf], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        print((_r.stdout or "").strip(), flush=True)
+        if _r.returncode != 0 or not os.path.isfile(_lf): sys.exit("LOOK the %s style could not be fitted to this take. %s" % (_st, ((_r.stderr or "") + (_r.stdout or "")).strip()[-600:]))
+    a.look = _lf
 if not a.look: a.look = active_look()
 elif not os.path.isfile(a.look): a.look = os.path.join(HERE, "looks", a.look + ("" if a.look.endswith(".json") else ".json"))
 lookname = os.path.splitext(os.path.basename(a.look))[0]

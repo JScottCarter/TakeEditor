@@ -279,6 +279,10 @@ namespace TakeEditorApp
             activeLook = active;
             lookBox.Items.Add(new ComboBoxItem { Content = "My look  (\"" + active + "\", the one picked in the Look window)", Tag = "" });
             try { foreach (var f in Directory.GetFiles(dir, "*.json").OrderBy(x => x)) { string n = System.IO.Path.GetFileNameWithoutExtension(f); lookBox.Items.Add(new ComboBoxItem { Content = n, Tag = n }); } } catch { }
+            // the five starting styles of the Teleprompter's Look window, fitted to the take by fit_look.py (Dec 13: "why is
+            // the dramatic look not in the Take Editor")
+            foreach (string st in new[] { "Cinematic", "Natural", "Dramatic", "Beauty", "Even" })
+                lookBox.Items.Add(new ComboBoxItem { Content = st + "  (a style, fitted to this take: colour balanced, exposed for your face)", Tag = "style:" + st.ToLower() });
             lookBox.Items.Add(new ComboBoxItem { Content = "No look  (the picture as it was recorded; much quicker)", Tag = "-" });
             string want = Get("look", "");
             foreach (ComboBoxItem it in lookBox.Items) if ((string)it.Tag == want) lookBox.SelectedItem = it;

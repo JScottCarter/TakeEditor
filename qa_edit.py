@@ -239,7 +239,12 @@ if shots and len(shots) == len(M):
         idx = [i for i in range(len(M)) if shots[i][2] == cam_]
         if len(idx) < 3: continue
         mid_ = float(np.median([M[i]["mean"] for i in idx]))
-        odd += [i for i in idx if abs(M[i]["mean"] / max(1e-3, mid_) - 1) > 0.22]
+        # A shot's whole picture also changes when he leans in or the shot is wider (more of the bright ceiling), so
+        # where the face was measured it must be off too (Dec 13: a lean toward the camera was called ungraded).
+        sk_ = [M[i]["skin"] for i in idx if M[i].get("skin") is not None]
+        smid_ = float(np.median(sk_)) if len(sk_) >= 3 else None
+        odd += [i for i in idx if abs(M[i]["mean"] / max(1e-3, mid_) - 1) > 0.22
+                and (smid_ is None or M[i].get("skin") is None or abs(M[i]["skin"] - smid_) > 0.05)]
     for i in odd: bad.add(i)
     say("FAIL" if odd else "PASS", "every shot carries the look (no shot much brighter or darker than its camera's others)" if not odd
         else "shots that look ungraded (brightness far from the camera's other shots) at " + ", ".join(mmss(mids[i]) for i in sorted(odd)[:12]))
@@ -484,18 +489,23 @@ if os.path.exists(srt):
                     txt_ = _asr({"raw": clip_, "sampling_rate": 16000})["text"].strip()
                     hw_ = _w(txt_)
                     if len(hw_) < 2: continue
-                    again_ = None
+                    again_ = None; late_ = None
                     for c in cues:                              # the same words in a caption within half a minute
                         cw_ = _w(c[2])
                         if abs(c[0] - t_) < 30 and len(hw_) >= 3 and any(cw_[i_:i_ + 3] == hw_[j_:j_ + 3] for i_ in range(len(cw_) - 2) for j_ in range(len(hw_) - 2)):
-                            again_ = c[0]; break
-                    heard_[t_] = (txt_, again_)
+                            # A caption right beside this speech that is on screen too briefly for its words is the SAME
+                            # words shown at the wrong time, not a second try (Dec 13: said once, reported as said twice).
+                            if -1.0 <= t_ - c[1] <= 2.5 and len(cw_) / max(0.05, c[1] - c[0]) > 5.5: late_ = c[0]
+                            else: again_ = c[0]
+                            break
+                    heard_[t_] = (txt_, again_, late_)
         except Exception as e_: print("QA could not listen to the speech with no caption (%s)" % str(e_).splitlines()[0][:120])
-        if heard_: Q["heard_with_no_caption"] = [{"t": t_, "heard": h_[0], "same_words_in_caption_at": h_[1]} for t_, h_ in heard_.items()]
+        if heard_: Q["heard_with_no_caption"] = [{"t": t_, "heard": h_[0], "same_words_in_caption_at": h_[1], "caption_ends_too_soon_at": h_[2]} for t_, h_ in heard_.items()]
         def _run(t_, d_):
             h_ = heard_.get(t_)
             return "%.1f s at %s" % (d_, mmss(t_)) + ("" if not h_ else ' (heard there: "%s"%s)' % (h_[0][:90],
-                "" if h_[1] is None else "; the caption at %s has the same words, so the line is most likely said twice and one try should be cut" % mmss(h_[1])))
+                "; these are the words of the caption at %s, which leaves the screen too soon: that caption should stay up through this speech" % mmss(h_[2]) if h_[2] is not None
+                else "" if h_[1] is None else "; the caption at %s has the same words, so the line is most likely said twice and one try should be cut" % mmss(h_[1])))
         say("FAIL" if runs else "PASS", "no speech without a caption" if not runs else
             "speech with no caption: " + ", ".join(_run(t_, d_) for t_, d_ in runs[:10]))
     except NameError: pass

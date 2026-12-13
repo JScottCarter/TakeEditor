@@ -584,7 +584,10 @@ def edit_time(t):
     if tt < SEG_E[0][1]: return tt - SEG_E[0][1]
     for kind, s0, s1, i_, gap, e0 in SEG_E:
         if kind == "take":
-            if s0 <= tt <= s1: return e0 + tt - s0
+            # a hair of tolerance: "the second this piece starts, minus the captions' start, plus it again" can come out
+            # a rounding error below the start. Then the caption that ran into the cut got no end time and was shown for
+            # 1 s (Dec 13: 16 words in a second, and 5 s of speech bare after it).
+            if s0 - 1e-6 <= tt <= s1 + 1e-6: return e0 + min(max(tt, s0), s1) - s0
         elif gap[0] < tt < gap[1]:
             m = PK[i_].get("map") or []
             xs = [gap[0]] + [q[0] for q in m] + [gap[1]]; ys = [s0] + [q[1] for q in m] + [s1]
