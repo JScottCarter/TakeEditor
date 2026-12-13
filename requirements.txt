@@ -1,0 +1,11 @@
+# Python packages the Take Editor needs (Python 3.11 to 3.13).
+# setup.ps1 installs these. PyTorch is installed first, separately, because the right build depends on the
+# graphics card (see INSTALL.md).
+#
+# Versions are the ones the editor is developed and tested with. Newer ones usually work.
+numpy>=2.0
+scipy>=1.14
+Pillow>=10.0
+transformers>=4.45
+huggingface-hub>=0.25
+safetensors>=0.4
