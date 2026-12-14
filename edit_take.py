@@ -363,6 +363,11 @@ if a.voice:
         sys.exit("EDIT --voice is %.2f s long, the edit is %.2f s: it must be the same cut (start from handoff\\%s_voice_raw.wav)" % (len(given) / FS, len(y) / FS, name))
     voice = os.path.abspath(a.voice)
     print("EDIT sound: using the voice track given (%s), as it is" % os.path.basename(voice))
+    if GAINS:                                                  # the review's level fixes apply to a given voice too (found Dec 13: they were skipped)
+        voice = os.path.join(build, name + "_voice_given_fixed.wav"); g_ = lift(np.asarray(given, np.float32).copy())
+        w = wave.open(voice, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(FS)
+        w.writeframes((np.clip(g_, -1, 1) * 32767).astype("<i2").tobytes()); w.close()
+        print("EDIT sound: the review's %d level fix(es) are on a copy of it; the file given is unchanged" % len(GAINS))
 print("EDIT audio %.1f s, loudness %.1f -> %.1f LUFS, peak %.1f dBFS" % (len(y) / FS, before, after, 20 * np.log10(np.abs(y).max())))
 
 # ------------------------------------------------------------------ picture
@@ -737,6 +742,15 @@ if a.burn and a.srt:
         c.location = (0.5, 0.162 if vertical else 0.07)            # vertical: below the chin, above the app's buttons
         c.anchor_x, c.anchor_y = "CENTER", "BOTTOM"; c.alignment_x = "CENTER"
     print("EDIT burned in %d caption cues" % len(blocks))
+if FIX.get("polish"):
+    # the mastering engineer's orders, on the finished voice (voice_polish.py needs scipy: the tts venv, as voice_clean.py)
+    import subprocess
+    tts_ = find_tts(); py_ = os.path.join(tts_, ".venv", "Scripts", "python.exe") if tts_ else "python"
+    pol_ = os.path.join(build, name + "_voice_polished.wav")
+    r_ = subprocess.run([py_, os.path.join(HERE, "voice_polish.py"), voice, pol_, "--orders", ",".join("%s=%g" % kv for kv in sorted(FIX["polish"].items()))], capture_output=True, text=True)
+    for ln_ in (r_.stdout.strip() or r_.stderr.strip()[-300:]).splitlines(): print("EDIT " + ln_)
+    if r_.returncode == 0 and os.path.exists(pol_): voice = pol_
+    else: print("EDIT the mastering orders were NOT put on the voice")
 snd = sed.strips.new_sound("voice", voice, channel=7, frame_start=1)
 sc.frame_start, sc.frame_end = 1, total_frames
 print("EDIT frames %d (%.2f s) at %d fps, %d piece(s)" % (sc.frame_end, sc.frame_end / fps, fps, len(strips)))

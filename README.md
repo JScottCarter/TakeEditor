@@ -30,7 +30,7 @@ also be exported as a timeline for Resolve, Premiere, Final Cut, Kdenlive or Sho
 
 The check measures. It cannot judge. For that the editor can ask an AI you already use:
 
-- **Reviewers decide, the PC obeys.** Four reviewers (copy editor, picture editor, colorist, quality gate) each get
+- **Reviewers decide, the PC obeys.** Six reviewers (copy editor, mastering engineer, picture editor, colorist, showrunner, quality gate) each get
   the measurements, the captions and small still frames, in separate sessions. Each returns findings with an order
   from a fixed list: trim this pause, make this shot closer, move this cut, break this caption here.
 - **The editor carries the orders out** and rebuilds into a new folder. A round is kept only if the check is
@@ -41,8 +41,9 @@ The check measures. It cannot judge. For that the editor can ask an AI you alrea
 - **No key is handled.** The review runs through the Claude Code program you are signed in to. The editor never
   asks for, stores or prints an API key. A paste-it-yourself route works with any other AI.
 
-- **The gate settles it.** Where two reviewers order different things for one place, the quality gate's order is
-  the one carried out, and it can stop another reviewer's order outright.
+- **The showrunner settles it.** Where two reviewers order different things for one place, the showrunner's order
+  is the one carried out, and it can stop another reviewer's order. The quality gate then checks everything, last
+  and on its own; it does not give the deciding order.
 
 A review of a two-minute video has cost about 30 cents. With the review off, the editor uses no AI at all:
 everything in "What it does" runs locally.
@@ -66,6 +67,13 @@ Then double-click **Take Editor.bat**. Full steps, what the setup script changes
 face, and searches Wikimedia Commons, the Library of Congress and NASA for public-domain pictures. You get a list
 of images to choose from. Nothing is downloaded or added until you approve; then the picture fills the frame and
 you carry on in a circle in the corner, in a new video beside the original, with a credits file.
+
+## Music under the talk
+
+**Add music** has the AI, as a re-recording mixer, suggest where music would help, choosing only from your own
+music folder. Every track there needs a small note with its source and licence; a track without one is refused.
+You play and tick what you want, and the music is laid under your voice in a new video, with a credits file.
+The editor downloads no music.
 
 ## Use
 

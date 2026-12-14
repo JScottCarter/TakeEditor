@@ -16,18 +16,23 @@ make writes <edit>\\review\\round_N\\:
   findings_schema.json, and it expects findings_<role>.json back from each expert
 It prints what a review would send (characters, pictures, a rough token count) before anything is sent anywhere.
 
-The experts: showrunner, copy-editor, sound-engineer (text only), picture-editor, colorist (text and the evidence pages),
+The experts: showrunner, copy-editor, mastering-engineer (text only), picture-editor, colorist (text and the evidence pages),
 qa (text, the pages, and the other experts' findings: the last word). Their briefs are the .md files in experts\\ (or
 .claude\\agents\\); add or remove a file to change the panel.
 """
 import argparse, glob, json, os, re, subprocess, sys, wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROLES = [("showrunner", "studio-producer", "text"), ("copy-editor", "copy-editor", "text"), ("sound-engineer", "sound-engineer", "text"),
+ROLES = [("showrunner", "studio-producer", "text"), ("copy-editor", "copy-editor", "text"), ("mastering-engineer", "mastering-engineer", "text"),
          ("picture-editor", "picture-editor", "pictures"), ("colorist", "colorist", "pictures"), ("qa", "qa-reviewer", "pictures")]
 ACTIONS = {   # the only things the editor can do with a finding; "words" marks the ones that need the owner's yes
     "none": {}, "trim_pause": {"t": "second in the video inside the silence"}, "uncut": {"t": "second in the video of the cut to give back"},
-    "shot_size": {"t": "second inside the shot", "size": "wide|medium|close"}, "shot_camera": {"t": "second inside the shot", "camera": "1|2"},
+    "shot_size": {"t": "second inside the shot", "size": "wide|medium|close: the WHOLE shot takes this size, from its start to its end. It must differ from the size of "
+                                                             "the shot before and the shot after on the same camera, or the cut between them becomes a jump cut"},
+    "split_shot": {"t": "second where a NEW shot should start, inside a shot: a sentence end or a pause, at least 3 s from both ends of that shot",
+                   "size": "wide|medium|close: the size from t to the end of that shot. The part before t keeps its size, so pick a different one. "
+                           "This is the order for a shot that runs too long, and for a shot where he moves part way through (leans in): a wider size from there on"},
+    "shot_camera": {"t": "second inside the shot", "camera": "1|2"},
     "move_shot_change": {"t": "second of the change now", "to": "second it should be at"},
     "caption_break": {"t": "second the caption shows", "text": "the whole new text of that ONE caption: exactly its own words, with \\n where the line should break (two lines at most). "
                               "You may leave off up to three of its first or last words: they move to the caption before or after. Anything else is refused"},
@@ -35,9 +40,17 @@ ACTIONS = {   # the only things the editor can do with a finding; "words" marks 
     "look_tweak": {"slider": "one of Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Clarity, Vibrance, Saturation, Temperature, Tint, Sharpening, Noise Reduction",
                    "value": "the slider's new value (see look_sliders for where it is now). Changes every camera. Only a small correction is allowed; a bigger one is cut down to the limit"},
     "cam2_tweak": {"slider": "the same names", "value": "the new value for the second camera only (second_camera.tweak holds the ones it already has, the rest are the look's)"},
+    # the mastering engineer: small corrections to the finished voice, measured again after each
+    "voice_tone": {"part": "one of boom (100-200 Hz), box (300-600 Hz), nasal (1 kHz), presence (2-4 kHz), s (5-8 kHz)", "db": "-4 to +4, added to what is already set. Cut before you lift"},
+    "voice_low_cut": {"hz": "60 to 140: thumps on P and B, rumble"}, "voice_de_ess": {"db": "1 to 8: the most a sharp S is turned down"},
+    "voice_gaps": {"db": "3 to 12: how much quieter the room between the words becomes (never silence)"},
+    "voice_even": {"db": "1 to 4: loud words come down toward the quiet ones"},
     "gain_span": {"t0": "second", "t1": "second", "db": "decibels of voice level: sound only, never picture brightness"},
     "cut": {"t0": "second", "t1": "second", "words": True}, "caption_text": {"t": "second the caption shows", "text": "the corrected words", "words": True},
-    "pickup_needed": {"t0": "second", "t1": "second", "words": True}}
+    "pickup_needed": {"t0": "second", "t1": "second", "words": True},
+    # the showrunner only: it has read the specialists' findings and decides between them
+    "keep_as_is": {"against": "the showrunner only. The reviewer whose order must NOT be carried out (colorist, picture-editor or copy-editor)", "order": "the type of that order, for example look_tweak",
+                   "slider": "for a look_tweak or cam2_tweak: which slider (leave out for other orders)", "t": "for other orders: the second that order points at"}}
 SCHEMA = {"verdict": "ship | first_pass | no", "summary": "two sentences at most",
           "findings": [{"severity": "fail | warn | note", "t0": 127.4, "t1": 130.4, "times": "REMOVE THIS LINE. Every time, here and in an action, is a bare number of seconds in the video (127.4), not text and not 2:07; t1 equals t0 for a single moment",
                         "what": "what is wrong, in one or two plain sentences", "evidence": "the fact or page you saw it in",
@@ -210,19 +223,29 @@ for g in glob.glob(os.path.join(edit, base + "_cam2_graded_*.mp4.json")):
     except ValueError: pass
 look = {}
 for g in glob.glob(os.path.join(edit, base + "_graded_*.mp4.json")):
-    try: look = json.load(open(g, encoding="utf-8")).get("look", {})
+    try:
+        _st = json.load(open(g, encoding="utf-8")); look = dict(_st.get("look", {}))
+        # The values this video was really graded with: the look file's, with the fix loop's corrections on top. Until
+        # Dec 13 only the file's were given, so a colorist asking for "a little more" ordered LESS than was already on
+        # (Exposure 0.95 against 0.96 in use, shown as 0.81).
+        for kv in (_st.get("tweak") or "").split(","):
+            if "=" in kv: look[kv.split("=")[0].strip()] = float(kv.split("=")[1])
     except ValueError: pass
 if SL:                                           # a second look: only what changed is sent (Dec 6)
     near = [et(t) for t in SL.get("around_take", [])]
     by = lambda t0, t1=None: any(t0 - 20 <= n_ <= (t0 if t1 is None else t1) + 20 for n_ in near)
     shots = [s for s in shots if by(s["t0"], s["t1"])]; cuts = [c for c in cuts if by(c["t"])]
     caps = [c for c in caps if by(c["t0"], c["t1"])]; diffs = [d for d in diffs if by(d["t"])]
+try: POLISH_ = json.load(open(os.path.join(a.edit if os.path.isdir(a.edit) else os.path.dirname(a.edit), "review_fixes.json"), encoding="utf-8")).get("polish") or {}
+except (OSError, ValueError, AttributeError): POLISH_ = {}
 facts = {"video": name + ".mp4", "length_seconds": round(Q.get("length", 0), 1), "frame": S["frame"] if S else None,
          "times": "every time here is seconds from the start of the finished video",
          "check": {"fails": Q["fails"], "warns": Q["warns"], "lines": Q["results"]},
          "lip_sync": pl.get("sync", []), "shots": shots, "cuts": cuts,
          "pickups": [{"t0": s["t0"], "t1": s["t1"]} for s in shots if s["source"] == "pickup"],
          "captions": caps, "script_vs_speech": diffs,
+         "sound": dict(Q.get("sound") or {}, note="measured on the finished sound, after the editor's clean-up and loudness. No reviewer can hear: these numbers stand in for ears",
+                       polish_already_set=POLISH_) if Q.get("sound") else None,
          "script_vs_speech_note": "Whisper's hearing is imperfect: a difference is a place to doubt, not a proven mistake. " + lit_note,
          "look_sliders": look, "second_camera": dict({k: pl["cam2"][k] for k in ("gain", "sat", "spans_from") if k in pl.get("cam2", {})}, tweak=c2tw) if pl.get("cam2") else None}
 # What is known about the source, and what the editor did to it: a reviewer must not guess at the room or the gear, and
@@ -287,7 +310,11 @@ for role, fname, tier in ROLES:
     has = ["facts.json (the measurements; trust them over your impression)", "transcript.txt", "house_rules.md (settled: do not raise these)"]
     if tier == "pictures" and pages: has.append("evidence\\sheet_page_NN.jpg (%d pages: every shot's middle frame with its numbers, then every cut as before | after%s)" % (
         len(pages), "; page %02d is THE SOURCE as it came, before any editing: compare the edit with it" % SOURCE_PAGE if SOURCE_PAGE else ""))
-    if role == "qa": has.append("findings_<role>.json from the other experts, when they are there: confirm, overrule or add, and give the final verdict")
+    if role == "showrunner": has.append("findings_copy-editor.json, findings_mastering-engineer.json, findings_picture-editor.json and findings_colorist.json, when they are there: what the specialists ordered. "
+                                        "You rule between them. To stop an order of theirs, your finding's action must be keep_as_is naming that reviewer and that order. "
+                                        "With action none their order is still carried out")
+    if role == "qa": has.append("findings_<role>.json from the other experts, the showrunner's among them, when they are there: you are the last, independent check. "
+                                "Confirm or add, and give the final verdict")
     body = ("%s\n\n## This review\nYou are one of several independent reviewers. You did not make this video. Judge the work, never the speaker's performance "
             "unless a line is unusable.\nYou cannot play the video or hear it: you have measurements%s. Say so when a judgement would need eyes or ears on the real thing.\n\n"
             "You have:\n%s%s\n\n## House rules\n%s\n\n## What to send back\nOnly a JSON object, nothing before or after it, in this shape:\n%s\n\n"
@@ -314,9 +341,23 @@ for role, fname, tier in ROLES:
                             "Do not propose look_tweak or cam2_tweak, and do not call the face dark, bright or off-colour unless the edit differs from the source.\n"
                             "- If you have no pictures you cannot judge", 1)
     lane_ = {"colorist": "the look only (look_tweak, cam2_tweak). Words, captions, pauses and cuts are other reviewers' jobs: leave them out",
-             "picture-editor": "framing and shot changes only (shot_size, shot_camera, move_shot_change). Words, captions, pauses and colour are other reviewers' jobs: leave them out",
+             "picture-editor": "framing and shot changes only (shot_size, split_shot, shot_camera, move_shot_change). Words, captions, pauses and colour are other reviewers' jobs: leave them out",
+             "showrunner": "the whole video as the viewer meets it (the opening, the pace, the ending), and the last word between the specialists. You have their findings: "
+                           "where two of them order different things for the same place, give the order you choose yourself, as an action (yours is the one carried out). "
+                           "Where an order of theirs would hurt the video, stop it with keep_as_is: writing 'I overrule' in a finding with no order changes nothing. "
+                           "You have no pictures: rule on a framing or colour order from the measurements and the specialists' own reasons, and where those do not settle it, say so and leave both for the owner. "
+                           "Do not repeat a specialist's finding you agree with: it is carried out without you",
+             "qa": "the gate: the final, independent check. You have every other reviewer's findings, the showrunner's rulings among them. You do not decide between reviewers and you cannot "
+                   "stop an order (keep_as_is is not yours). Report what all of them missed, with the fix as an action where the list has one. "
+                   "Where you think a ruling of the showrunner is wrong, say so in a finding with action none: the owner reads it",
+             "mastering-engineer": "the sound of the finished voice only (voice_tone, voice_low_cut, voice_de_ess, voice_gaps, voice_even, gain_span), from facts.json \"sound\". "
+                                   "Words, captions, pauses, cuts and the picture are other reviewers' jobs: leave them out. Where every number is inside its limit, return no findings",
              "copy-editor": "the words and the captions only. Framing and colour are other reviewers' jobs: leave them out"}.get(role)
     if lane_: body = body.replace("- If you have no pictures you cannot judge", "- Your job here is " + lane_ + ".\n- If you have no pictures you cannot judge", 1)
+    body = body.replace("- If you have no pictures you cannot judge", "- You give orders and the editor carries them out exactly as given; it does not think. If you can name the fix "
+                        "and it is in the list of actions, give it as the action: a finding that describes a fix in words but has action none changes nothing. "
+                        "Before you give an order, picture the video after it: an order that leaves two shots of the same size on either side of a cut, or a shot under 3 s, makes a new fault.\n"
+                        "- If you have no pictures you cannot judge", 1)
     body = body.replace("- If you have no pictures you cannot judge", "- The words are the owner's script, read as he meant to. Never propose cutting or rewording a complete, "
                         "cleanly spoken sentence because of what it says or how it sells: a cut is for a stumble, a restart, a repeat, an unspoken line or dead air.\n"
                         "- A caption line may run to 46 characters when that keeps a sentence in one caption: do not raise a line of 46 or fewer for its length.\n"

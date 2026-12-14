@@ -21,7 +21,7 @@ THE WINDOW (the easy way: nothing to drag, nothing to type)
     5. When it is done: Watch the wide one, Watch the tall one, Open its folder, What the check found,
        What the review found, What was fixed,
        Send it to another editor (writes the timeline for Resolve, Premiere, Final Cut, Kdenlive or Shotcut),
-       Add pictures (b-roll) (see ADD PICTURES below).
+       Add pictures (b-roll) and Add music (see ADD PICTURES and ADD MUSIC below).
   A take that already has a video shows the Watch buttons straight away.
   It is TakeEditor.cs, compiled in memory by TakeEditor.ps1 each time it starts (no .exe). It runs the same programs
   as the .bat files described below, which all still work. What it remembers (the last take and ticks) is in
@@ -52,8 +52,12 @@ EVALUATE FIRST, THEN CORRECT
   recording and just as dark in the edit is not the edit's fault: it is said as a fact, not a fault.
   The AI review is shown the recording's own sheet beside the edit's (the last picture page), so it can tell what
   the edit did. It runs with pictures by default (ai_tier "pictures"); a review from text alone only repeats the
-  measurements. No reviewer is asked how it sounds: none of them can hear. Name sound-engineer in ai_experts to
-  get the numbers-only sound review back.
+  measurements. No reviewer can hear. The mastering engineer (on since Dec 13) works from measurements that stand in
+  for ears, taken on the finished sound (sound_facts.py, the check's "sound:" lines): tone in five parts against a
+  spoken-voice target, sharp S sounds, thumps on P and B, each sentence's level, the room between the words, and
+  what a phone speaker keeps. Its orders are small and never touch the words: a few dB of tone, a low cut, a
+  de-esser, quieter gaps, evener words, one sentence up or down. voice_polish.py puts them on the finished voice
+  and the loudness is put back to what it was. Where every number is inside its limit it orders nothing.
   Reviewing and fixing work on the tall video when an upright recording has no wide one.
   Corrections the evaluation chooses by itself:
     - a face that already fills more than 42% of the recording's height: no closer shots, one framing throughout
@@ -67,7 +71,9 @@ EVALUATE FIRST, THEN CORRECT
     - no look on the video: no look changes, and no "face too dark" against the owner's-camera ranges
     - the words are the owner's script: no cutting a clean sentence for what it says
     - a shot size "change" to the size the shot already has is not a change
-    - the showrunner (text only) is off unless named in ai_experts: it added nothing of its own in four runs
+    - the showrunner (text only) is on (Dec 13). It runs after the specialists, reads what they ordered and rules where
+      two of them ordered different things for one place: its order is carried out and it can stop one of theirs.
+      It also covers the opening, the pace and the ending. The quality gate runs last and only checks: it rules nothing
     - a turn to the other camera can be made to start sooner when a reviewer sees the head already turning
   A review costs about 5 to 9 cents a reviewer through Claude Code, most of it Claude Code's own overhead (about
   16,000 tokens a reviewer before the packet). Four reviewers on a 98 s video: about $0.27.
@@ -249,7 +255,7 @@ REVIEW BY INDEPENDENT EXPERTS, WITH YOUR OWN AI (Review Edit.bat, or review_run.
   python review_run.py <edit folder> [--provider manual|claude_code|anthropic_api|openai_api|command] [--tier text|pictures] [--experts a,b]
   The PC measures; the AI only judges. review_packet.py writes <edit>\review\round_N: facts.json (the check, every
   shot, cut and caption, levels, where speech and script differ), transcript.txt, house_rules.md, small pages of
-  the check's picture sheet, and a brief per expert: showrunner, copy-editor, sound-engineer (text only),
+  the check's picture sheet, and a brief per expert: showrunner, copy-editor, mastering-engineer (text only),
   picture-editor, colorist, qa (text and pictures). (By hand: review_packet.py make <edit folder>, and
   review_packet.py check <round folder> says whether the findings files are valid.) Each expert answers in a fixed form whose fixes come from a
   list the editor knows.
@@ -341,6 +347,26 @@ ADD PICTURES (B-ROLL) (broll_find.py, broll_window.ps1, broll_apply.py; broll_ru
             any AI, save the reply as broll\moments.json, run again with --search-only)
             powershell -File broll_window.ps1 <edit folder>
             python broll_apply.py <edit folder> [--corner left] [--no-render]
+
+ADD MUSIC (music_find.py, music_window.ps1, music_apply.py; music_run.py runs the three in turn)
+  In the window: "Add music", shown once a take has a video. What happens:
+    1. It asks before anything is sent. On yes, the captions and the names, folders and lengths of your tracks
+       (text only, no sound) go to your AI. Acting as a re-recording mixer it suggests where music or a sound would
+       help, which track, and how far under your voice. For a short or serious piece it may suggest none.
+    2. A list opens. "Play the track" plays each one in your own player: the mixer cannot hear them, so you must.
+       Tick what you want. Nothing is added until you press "Use the ticked music".
+    3. A new video is made beside yours, <video>_music.mp4 (on the b-roll version when there is one). Your voice is
+       not changed; the music sits under it at the level approved, with fades. Also written: MUSIC_CREDITS.txt and
+       DESCRIPTION_CREDITS.txt (pictures and music together, to paste into the description).
+  Your music folder: Music\Video Music in your user folder ("music_folder" in editor_settings.json names another).
+    One folder per mood: calm, upbeat, intro, ending, effects. Beside EVERY track a note with the same name and .txt:
+        source: where it came from        license: what that page says        credit: the line to print, if any
+    A track with no note, or with a licence marked NC or ND, is refused: never offered, never mixed in.
+    The editor downloads no music. READ ME.txt in that folder says the same.
+  Under speech the music never comes closer than 20 dB to the voice, whatever is asked.
+  Music inside a video can still be muted or flagged by TikTok, Reels or YouTube: test one short first.
+  By hand:  python music_find.py --make-folder        python music_find.py <edit folder> [--folder <music folder>]
+            powershell -File music_window.ps1 <edit folder>        python music_apply.py <edit folder> [--on <video name>]
 
 HAND THE EDIT TO ANOTHER EDITOR (export_timeline.py)
   python export_timeline.py <edit folder> [--shape 16x9] [--raw] [--take <name>]

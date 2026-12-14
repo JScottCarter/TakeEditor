@@ -111,7 +111,7 @@ if a.from_settings and not a.gui:                                   # the window
                "  3. The AI's notes are saved as REVIEW.md in this edit's review folder and opened for you.",
                "", " The video and the edit are not changed. Close this window at any time to stop.", bar, ""): print(ln, flush=True)
 sys.path.insert(0, HERE)
-TIERS = {"showrunner": "text", "copy-editor": "text", "sound-engineer": "text", "picture-editor": "pictures", "colorist": "pictures", "qa": "pictures"}
+TIERS = {"showrunner": "text", "copy-editor": "text", "mastering-engineer": "text", "picture-editor": "pictures", "colorist": "pictures", "qa": "pictures"}
 ORDER = list(TIERS)
 mmss = lambda t: "%d:%04.1f" % (t // 60, t % 60)
 
@@ -120,7 +120,7 @@ if not os.path.exists(os.path.join(rnd, "facts.json")):
     if subprocess.call(cmd): sys.exit("REVIEW the measurements for the reviewers could not be put together: the line above says why. Nothing was sent.")
 # The sound engineer cannot hear: it could only hand the check's sound lines back (Dec 7: "use a better microphone" on a studio video).
 # It runs only when named (--experts, or "ai_experts" in the settings).
-experts = [e.strip() for e in a.experts.split(",")] if a.experts else [e for e in ORDER if e not in ("sound-engineer", "showrunner") and (a.tier == "pictures" or TIERS[e] == "text")]
+experts = [e.strip() for e in a.experts.split(",")] if a.experts else [e for e in ORDER if (a.tier == "pictures" or TIERS[e] == "text")]
 bad = [e for e in experts if e not in TIERS]
 if bad: sys.exit("REVIEW no such expert: %s (there are: %s)" % (", ".join(bad), ", ".join(ORDER)))
 pages = sorted(os.listdir(os.path.join(rnd, "evidence"))) if os.path.isdir(os.path.join(rnd, "evidence")) else []
@@ -222,8 +222,9 @@ def run_claude(e):
 def run_cmd(e):
     """Any program that takes a prompt and prints an answer (another AI's command-line tool, a local model): one run per expert."""
     text = open(os.path.join(rnd, "PASTE_%s.md" % e), encoding="utf-8").read()
-    if e == "qa":
-        for o in ORDER[:-1]:
+    if e in ("qa", "showrunner"):                                   # these two read what the others found (the gate also reads the showrunner)
+        for o in ORDER:
+            if o == e or o == "qa": continue
             fp = os.path.join(rnd, "findings_%s.json" % o)
             if os.path.exists(fp): text += "\n\n## findings_%s.json\n" % o + open(fp, encoding="utf-8-sig").read()
     text += "\n\nYour whole reply must be the JSON object and nothing else."
@@ -277,8 +278,9 @@ def post(url, headers, body):
 def run_api(e):
     """One request per expert, nothing shared between them: the PASTE file is the whole brief with the facts in it."""
     text = open(os.path.join(rnd, "PASTE_%s.md" % e), encoding="utf-8").read()
-    if e == "qa":                                                   # the gate also reads what the others found
-        for o in ORDER[:-1]:
+    if e in ("qa", "showrunner"):                                   # these two read what the others found (the gate also reads the showrunner)
+        for o in ORDER:
+            if o == e or o == "qa": continue
             fp = os.path.join(rnd, "findings_%s.json" % o)
             if os.path.exists(fp): text += "\n\n## findings_%s.json\n" % o + open(fp, encoding="utf-8-sig").read()
     text += "\n\nYour whole reply must be the JSON object and nothing else."
@@ -374,10 +376,13 @@ if not a.merge_only:
         if a.gui and not a.yes:
             if sys.stdin.readline().strip().lower() != "y": sys.exit("REVIEW nothing sent")
         elif not a.yes and ask_("REVIEW send it? Type y and press Enter to send, or n and Enter to stop without sending anything: ").strip().lower() != "y": sys.exit("REVIEW nothing sent")
-        first = [e for e in todo if e != "qa"]                      # the gate reads the others' findings, so it goes last
+        # Three steps (Dec 13, the owner's decision): the specialists, each alone; then the showrunner, who reads them and
+        # rules where two of them ordered different things; then the gate, the final independent check, which rules nothing.
+        first = [e for e in todo if e not in ("qa", "showrunner")]
         FULL_SENT = []
         run = run_api if API else run_cmd if a.provider == "command" else run_claude
         with ThreadPoolExecutor(max_workers=3) as ex: log = list(ex.map(run, first))
+        if "showrunner" in todo: log.append(run("showrunner"))
         if "qa" in todo: log.append(run("qa"))
         for e in ([] if a.no_full_frames or not pages else [x for x in todo if TIERS[x] == "pictures"]):   # tier 3: a full-size frame, only where asked for
             fp = os.path.join(rnd, "findings_%s.json" % e)
@@ -436,7 +441,7 @@ def settled(f):
 def place(f):
     """where a fix lands: the shot for a shot fix (two reviewers may point at different seconds of one shot), else the second"""
     t_ = f["action"].get("t", f["t0"]) if isinstance(f["action"].get("t", f["t0"]), (int, float)) else f["t0"]
-    if f["action"]["type"] in ("shot_size", "shot_camera"):
+    if f["action"]["type"] in ("shot_size", "shot_camera", "split_shot"):
         return next((("shot", s_.get("n")) for s_ in SHOTS_ if s_["t0"] <= t_ < s_["t1"]), ("t", t_))
     return ("t", f["t0"])
 
@@ -454,10 +459,16 @@ def same_fix(x, y):
         try: return abs(float(x.get("value")) - float(y.get("value"))) <= 5
         except (TypeError, ValueError): return str(x.get("value")) == str(y.get("value"))
     if t == "shot_size": return str(x.get("size")).lower() == str(y.get("size")).lower()
+    if t == "split_shot":
+        try: return abs(float(x.get("t")) - float(y.get("t"))) < 1.5 and str(x.get("size")).lower() == str(y.get("size")).lower()
+        except (TypeError, ValueError): return False
     if t == "shot_camera": return str(x.get("camera")) == str(y.get("camera"))
     if t in ("caption_break", "caption_text"): return " ".join(str(x.get("text")).split()) == " ".join(str(y.get("text")).split()) if t == "caption_text" else str(x.get("text")).strip() == str(y.get("text")).strip()
     if t == "move_shot_change": return abs((x.get("to") or 0) - (y.get("to") or 0)) < 0.5
     if t == "gain_span": return ((x.get("db") or 0) > 0) == ((y.get("db") or 0) > 0)
+    if t == "voice_tone":
+        if str(x.get("part")).lower() != str(y.get("part")).lower(): return None
+        return ((x.get("db") or 0) > 0) == ((y.get("db") or 0) > 0)
     return True
 for e in ORDER:
     p = os.path.join(rnd, "findings_%s.json" % e)
@@ -490,11 +501,12 @@ CHECK_FIGS_ = [_fig(str(l_[1])) for l_ in (FACTS_.get("check") or {}).get("lines
 NO_LOOK_ = not (((FACTS_.get("source") or {}).get("what_the_editor_did") or {}).get("look_applied", True))
 # Each reviewer keeps to its own job. On Dec 8 the colorist asked for a pickup and the picture editor rewrote a caption:
 # copies of the copy editor's finding with a slightly different fix, which then counted as a disagreement.
-LANES_ = {"colorist": ("look_tweak", "cam2_tweak"), "picture-editor": ("shot_size", "shot_camera", "move_shot_change"),
+LANES_ = {"mastering-engineer": ("voice_tone", "voice_low_cut", "voice_de_ess", "voice_gaps", "voice_even", "gain_span"), "colorist": ("look_tweak", "cam2_tweak"), "picture-editor": ("shot_size", "split_shot", "shot_camera", "move_shot_change"),
           "copy-editor": ("cut", "uncut", "caption_text", "caption_break", "caption_time", "trim_pause", "pickup_needed")}
 for f in all_f:
     ty_ = f["action"]["type"]
     if ty_ != "none" and f["by"][0] in LANES_ and ty_ not in LANES_[f["by"][0]]: f["lane"] = True
+    if ty_ == "keep_as_is" and f["by"][0] != "showrunner": f["action"] = {"type": "none", "was": f["action"]}      # only the showrunner decides between reviewers
     if ty_ == "shot_size":          # the size the shot already has is no change (seen Dec 8: "medium" asked for a medium shot, counted as a disagreement)
         now_ = next((s_.get("size") for s_ in FACTS_.get("shots", []) if s_.get("t0", 0) - 0.05 <= f["action"].get("t", -1) < s_.get("t1", 0)), None)
         if now_ and now_ == f["action"].get("size"): f["action"] = {"type": "none", "was": f["action"]}
@@ -538,11 +550,29 @@ for f in all_f:
         if rank[f["severity"]] < rank[m["severity"]]: m["severity"] = f["severity"]
         continue
     for g in peers:
-        if not same_fix(g["action"], f["action"]): g["disagree"] = f["disagree"] = True
+        if not same_fix(g["action"], f["action"]):
+            # Two different orders for one place. The showrunner has read the specialists and its order is the one carried
+            # out (Dec 13: medium against wide for a head cut off at 0:37; neither was applied and the fault shipped).
+            # The gate does not decide: it checks, so its order against another's is a disagreement like any other.
+            if "showrunner" in f["by"] and "showrunner" not in g["by"]: g["overruled"] = "the showrunner ordered something else here"
+            elif "showrunner" in g["by"] and "showrunner" not in f["by"]: f["overruled"] = "the showrunner ordered something else here"
+            else: g["disagree"] = f["disagree"] = True
     merged.append(f)
+for f in merged:                                # the showrunner said: do not carry that order out
+    k = f["action"]
+    if k["type"] != "keep_as_is": continue
+    f["overruled"] = "the showrunner's ruling"
+    for g in merged:
+        ga = g["action"]
+        if g is f or ga["type"] not in str(k.get("order")).split() or str(k.get("against")) not in g["by"] or "showrunner" in g["by"]: continue
+        if ga["type"] in ("look_tweak", "cam2_tweak"): hit = not k.get("slider") or str(k.get("slider")).lower() == str(ga.get("slider")).lower()
+        else:
+            try: hit = abs(float(k.get("t")) - float(ga.get("t", g["t0"]))) < 3.0 or near(dict(f, action=dict(ga, t=float(k.get("t")))), g)
+            except (TypeError, ValueError): hit = False
+        if hit: g["overruled"] = "the showrunner said to leave this as it is"; g.pop("disagree", None)
 for f in merged:
     t = f["action"]["type"]
-    f["group"] = ("settled" if f["house_rule"] else "lane" if f.get("lane") else "repeat" if f.get("repeat") else "nolook" if f.get("no_look") else "limit" if f["source_limit"] else "person" if t == "none" else "disagree" if f.get("disagree")
+    f["group"] = ("overruled" if f.get("overruled") else "settled" if f["house_rule"] else "lane" if f.get("lane") else "repeat" if f.get("repeat") else "nolook" if f.get("no_look") else "limit" if f["source_limit"] else "person" if t == "none" else "disagree" if f.get("disagree")
                   else "yes" if ACTIONS[t].get("words") else "auto")
 FAILED = sorted(set(invalid) | set(r_["expert"].split(" ")[0] for r_ in globals().get("log", []) if not r_.get("ok")))
 L = ["# Review, round %d" % a.round, "", "Verdicts: " + (", ".join("%s: %s" % kv for kv in verdicts.items()) or "none"), ""]
@@ -555,13 +585,14 @@ if not verdicts:
 json.dump({"verdicts": verdicts, "findings": merged, "no_answer": FAILED}, open(os.path.join(rnd, "findings.json"), "w", encoding="utf-8"), indent=1)
 for g, title in (("auto", "The editor will try these (one it has no safe way to make, or that makes the check worse, is reported and not kept)"), ("yes", "These need your yes (they change the words)"),
                  ("disagree", "The reviewers disagree: different fixes for the same place. Neither is applied; pick one"),
+                 ("overruled", "Decided by the showrunner: these orders are not carried out (the showrunner's own order, where it gave one, is in the first list)"),
                  ("person", "For a person: no listed fix"), ("limit", "The recording itself (camera, room or the read): software cannot fix these"),
                  ("nolook", "Asked for a change to the look, but this video has no look: the picture is as it was recorded. Pick a look in the Take Editor if you want it changed"),
                  ("settled", "Set aside, not acted on: the house rules already settle these"),
                  ("repeat", "Set aside: a reviewer only repeated a line of the check (read the check for these)"),
                  ("lane", "Set aside: outside that reviewer's job (the reviewer whose job it is was asked too)")):
     fs = [f for f in merged if f["group"] == g]
-    if g in ("disagree", "settled", "nolook", "repeat", "lane") and not fs: continue
+    if g in ("disagree", "overruled", "settled", "nolook", "repeat", "lane") and not fs: continue
     L += ["## %s (%d)" % (title, len(fs))] + ["- %s %s [%s, %s%s] %s" % (mmss(f["t0"]), f["severity"].upper(), "+".join(f["by"]), f["action"]["type"],
           "".join(" %s=%s" % (k, str(v).replace("\n", "/")) for k, v in f["action"].items() if k not in ("type", "was")), f["what"]) for f in fs] + [""]
 if invalid: L += ["Not readable as JSON, ignored: " + ", ".join(invalid), ""]

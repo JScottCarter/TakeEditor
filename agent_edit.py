@@ -128,7 +128,7 @@ def pull(args, name, default=None):
 
 
 state = {"cut": [c for c in (pull(extra, "--cut") or "").split(",") if c.strip()],
-         "lift": float(pull(extra, "--cam2-lift", "1.0")), "nopc": [], "late": {}, "pick": {}, "shot": [], "gain": [], "caps": [], "join": [], "ltweak": {}, "c2tweak": {}}
+         "lift": float(pull(extra, "--cam2-lift", "1.0")), "nopc": [], "late": {}, "pick": {}, "shot": [], "gain": [], "polish": {}, "caps": [], "join": [], "ltweak": {}, "c2tweak": {}}
 for n_ in ("--out", "--shapes", "--no-watch", "--plan-only"):
     if n_ in extra: sys.exit("AGENT %s is set by the loop itself; leave it out" % n_)
 if a.start and os.path.exists(os.path.join(a.start, "agent_state.json")):          # a round this loop kept: carry on from what it had decided
@@ -148,9 +148,9 @@ def make_args(st, folder=None):
     args = list(extra)
     if st["shot"]: args += ["--shot-fix=" + ",".join(st["shot"])]
     if st.get("join"): args += ["--join=" + ",".join("%.2f" % t for t in st["join"])]
-    if (st["gain"] or st["caps"]) and folder:
+    if (st["gain"] or st["caps"] or st.get("polish")) and folder:
         fx = os.path.join(folder, "review_fixes.json"); os.makedirs(folder, exist_ok=True)
-        json.dump({"gain": st["gain"], "captions": st["caps"]}, open(fx, "w", encoding="utf-8"), indent=1); args += ["--fixes", fx]
+        json.dump({"gain": st["gain"], "captions": st["caps"], "polish": st.get("polish") or {}}, open(fx, "w", encoding="utf-8"), indent=1); args += ["--fixes", fx]
     if st["cut"]: args += ["--cut", ",".join(st["cut"])]
     if abs(st["lift"] - 1.0) > 1e-6: args += ["--cam2-lift", "%.3f" % st["lift"]]
     if st.get("ltweak"): args += ["--look-tweak=" + ",".join("%s=%g" % kv for kv in sorted(st["ltweak"].items()))]
@@ -303,6 +303,11 @@ def propose_review(rnd, q, folder):
                 if not T or v not in ("wide", "medium", "close", "cam1"): note = "not a shot the editor can change that way"
                 else: acts.append(("rv shot %.1f %s" % (T[0], v), "%s: the shot at %s -> %s" % (who, mm(float(ac["t"])), "main camera" if v == "cam1" else v), "render",
                                    lambda st, e="%.2f=%s" % (T[0], v): st.update(shot=st["shot"] + [e])))
+            elif ty == "split_shot":
+                T = to_take(float(ac["t"]), segs); v = str(ac.get("size", "")).lower()
+                if not T or v not in ("wide", "medium", "close"): note = "not a place or a size the editor can start a shot with"
+                else: acts.append(("rv split %.1f %s" % (T[0], v), "%s: a new %s shot from %s" % (who, v, mm(float(ac["t"]))), "render",
+                                   lambda st, e="%.2f=split:%s" % (T[0], v): st.update(shot=st["shot"] + [e])))
             elif ty == "caption_break":
                 T = to_take(float(ac["t"]) + 0.05, segs); lines = [l.strip() for l in str(ac["text"]).replace(" / ", "\n").split("\n") if l.strip()]
                 if not T or not lines or len(lines) > 2: note = "could not place that caption"
@@ -331,6 +336,23 @@ def propose_review(rnd, q, folder):
                 if not (A and B) or A[1] != B[1]: note = "the span crosses a cut"
                 else: acts.append(("rv gain %.1f" % A[0], "%s: %+.1f dB on %s to %s" % (who, db, mm(float(ac["t0"])), mm(float(ac["t1"]))), "render",
                                    lambda st, e=[round(A[0], 2), round(B[0], 2), db]: st.update(gain=st["gain"] + [e])))
+            elif ty in ("voice_tone", "voice_low_cut", "voice_de_ess", "voice_gaps", "voice_even"):
+                # The mastering engineer's orders: one setting each, kept in the state and put on the finished voice by
+                # voice_polish.py. A tone order adds to what earlier rounds set (the reviewer saw the sound with those on it).
+                LIM_ = {"low_cut": (60.0, 140.0), "de_ess": (0.0, 8.0), "gaps": (0.0, 12.0), "even": (0.0, 4.0)}
+                now_ = state.get("polish") or {}
+                try:
+                    if ty == "voice_tone":
+                        part = str(ac.get("part", "")).lower().strip(); key_ = "tone_" + part
+                        if part not in ("boom", "box", "nasal", "presence", "s"): raise ValueError("\"%s\" is not a part of the voice the editor can change" % part)
+                        v = max(-4.0, min(4.0, now_.get(key_, 0.0) + float(ac["db"])))
+                    else:
+                        key_ = ty[6:]; v = float(ac.get("hz") if ty == "voice_low_cut" else ac.get("db"))
+                        v = max(LIM_[key_][0], min(LIM_[key_][1], v))
+                    if abs(v - now_.get(key_, 0.0)) < 0.05: note = "that is what the voice already has (%s %g, and that is as far as it goes)" % (key_, v)
+                    else: acts.append(("rv polish " + key_, "%s: the voice, %s %g -> %g" % (who, key_.replace("_", " "), now_.get(key_, 0.0), v), "render",
+                                       lambda st, k_=key_, v_=v: st.update(polish=dict(st.get("polish") or {}, **{k_: v_}))))
+                except (TypeError, ValueError, KeyError) as e_: note = "the order has no usable number (%s)" % str(e_)[:80]
             elif ty == "trim_pause":
                 # The reviewer's order is enough: any pause the check measured (0.9 s and up) is shortened when asked, down
                 # to the 0.65 s every trimmed pause keeps. Until Dec 11 only dead air over 1.8 s was touched.

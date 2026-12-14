@@ -359,7 +359,7 @@ for take in a.takes:
     if not a.no_check:
         for mp4 in made:
             print("QA checking %s..." % os.path.basename(mp4), flush=True)
-            meant_ = ",".join(([] if a.no_grade else ["look"]) + (["sound"] if (a.deep_clean or a.voice or (not OUTSIDE and os.path.exists(os.path.join(os.path.dirname(take), "voice_profile.json")))) else []))
+            meant_ = ",".join(([] if a.no_grade else ["look"]) + (["sound"] if (a.deep_clean or a.voice or (a.fixes and json.load(open(a.fixes, encoding="utf-8")).get("polish")) or (not OUTSIDE and os.path.exists(os.path.join(os.path.dirname(take), "voice_profile.json")))) else []))
             code = run([sys.executable, os.path.join(HERE, "qa_edit.py"), mp4, "--plan", plan] + (["--source-check", src_q, "--intended=" + meant_] if os.path.exists(src_q) else []), ok_codes=(0, 2))
             print("QA %s: %s (read %s)" % (os.path.basename(mp4), "PASS" if code == 0 else "FAIL", os.path.splitext(mp4)[0] + "_QA.txt"), flush=True)
     # The videos to watch, alone in one folder with names that say which is which. The edit folder is full of working

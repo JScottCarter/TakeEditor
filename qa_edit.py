@@ -225,6 +225,13 @@ if shots:
     short = [(i, s) for i, s in enumerate(shots) if run[i] < 3.0 and i < len(shots) - 1 and picks[i] is None]   # a pickup is as long as its words
     for i, s in short: bad.add(i)
     Q["short"] = [[s[0], s[1]] for _, s in short]
+    # Two shots of the same size on the same camera either side of a cut: the picture barely changes, so the cut shows
+    # as a jump (Dec 13: a size a reviewer asked for made close | close at 1:05 and the check said nothing).
+    _same = [shots[i][0] for i in range(1, len(shots)) if shots[i][2] == shots[i - 1][2] and shots[i][3] == shots[i - 1][3] and shots[i][0] - shots[i - 1][1] < 0.1
+             and picks[i] is None and picks[i - 1] is None and not soft[i]]
+    Q["same_size_cuts"] = [round(t_, 2) for t_ in _same]
+    say("FAIL" if _same else "PASS", "every cut changes the size of the shot or the camera" if not _same
+        else "jump cut: the same size of shot on both sides of the cut at " + ", ".join(mmss(t_) for t_ in _same) + " (one of the two shots needs another size)")
     say("FAIL" if short else "PASS", "no shot under 3 s" if not short else "shots under 3 s at " + ", ".join(mmss(s[0]) for _, s in short))
     brisk = [s for i, s in enumerate(shots) if 3.0 <= run[i] < 4.0 and not soft[i] and s[2] == 1 and i < len(shots) - 1 and picks[i] is None]
     if brisk: say("WARN", "main-camera shots under 4 s (choppy) at " + ", ".join(mmss(s[0]) for s in brisk))
@@ -304,6 +311,21 @@ if seen:
            "tilt that camera up before the next take" % " and ".join(str(c_) for c_ in src_)))
     big = [i for i, d in seen if d["size"] > (0.50 if vertical else 0.66)]
     if big: say("WARN", "the head fills most of the frame at " + ", ".join(mmss(mids[i]) for i in big[:12]))
+    # The middle of a shot can be fine while he leans in toward its end. The frames either side of every cut are looked
+    # at too (Dec 13: hair off the top of the frame before the cut at 0:37.8; one review saw it, the next did not).
+    _edge = []
+    for i_ in range(len(pairs)):
+        for off_, side_ in ((1, "the last frame before"), (2, "the first frame after")):
+            d_ = look_at(len(mids) + 2 * i_ + off_)
+            if d_.get("face") and (d_.get("headroom", 1) < 0.055 or d_.get("size", 0) > (0.50 if vertical else 0.66)):
+                _edge.append((pairs[i_][0] if off_ == 1 else pairs[i_][1], side_, shots[i_ + (off_ - 1)][3] if shots else ""))
+    if _edge:
+        Q["head_at_cuts"] = [{"t": round(t_, 2), "frame": s_, "shot_size": z_} for t_, s_, z_ in _edge]
+        say("WARN", "he moves within a shot: the head touches the top of the frame or fills it in " + "; ".join(
+            "%s the cut at %s (a %s shot)" % (s_, mmss(t_), z_) for t_, s_, z_ in _edge[:8])
+            + ". The middle of the shot can still be fine. "
+            + ("A new, wider shot from where he starts to move (split_shot) would hold him" if any(z_ != "wide" for _, _, z_ in _edge) else "")
+            + (". Where the shot is already wide, he is leaning in to the camera and no framing holds that: it is in the recording" if any(z_ == "wide" for _, _, z_ in _edge) else ""))
 # a pickup beside the take: another day's light and seat. Its face against the main camera's shots either side.
 for pi_, e0_, e1_ in joins:
     i = next((k_ for k_ in range(len(shots)) if picks[k_] == pi_), None)
@@ -511,6 +533,17 @@ if os.path.exists(srt):
     except NameError: pass
 elif not vertical:
     say("WARN", "no captions file beside the video (%s.srt)" % name)
+
+# ---- the sound as a mastering engineer would judge it (sound_facts.py): tone, S sounds, thumps, sentences, the gaps
+try:
+    import sound_facts as _sf
+    _cues = cues if os.path.exists(srt) else None
+    Q["sound"] = _sf.facts(xs.mean(axis=1), FS, _cues)
+    _bad = _sf.faults(Q["sound"]); Q["sound_faults"] = [k_ for k_, _ in _bad]
+    for _, s_ in _bad: say("WARN", "sound: " + s_)
+    if not _bad: say("PASS", "sound: tone, S sounds, sentence levels and the gaps are inside the limits for a spoken voice")
+except Exception as e_:
+    say("INFO", "the finer sound measurements could not be made (%s)" % str(e_)[:120])
 
 # ---- the picture's own numbers, and the edit against the recording it came from
 _med = lambda key: (float(np.median([d[key] for d in M if d.get(key) is not None])) if any(d.get(key) is not None for d in M) else None)

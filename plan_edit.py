@@ -665,6 +665,26 @@ for t_, v_ in SHOT_FIX:
     if v_ in ("wide", "medium", "close"):
         for s in shots:
             if s["t0"] <= t_ < s["t1"]: s["size"] = v_; s["why"] += ", size asked"
+# A reviewer ordered a new shot inside a shot (123.4=split:wide, take seconds): the part before keeps its size, the part
+# from there on takes the size asked. Done after the sizes are dealt out, so no other shot changes. The moment is moved to
+# the nearest gap between words (within a second), so the change never lands inside a word.
+for t_, v_ in sorted(SHOT_FIX):
+    if not v_.startswith("split:") or v_[6:] not in ("wide", "medium", "close"): continue
+    gaps_ = [(w["t1"] + n_["t0"]) / 2 for w, n_ in zip(words, words[1:]) if n_["t0"] - w["t1"] >= 0.12 and abs((w["t1"] + n_["t0"]) / 2 - t_) <= 1.0]
+    # Both parts must be 3 s or longer, the check's own limit for a shot (Dec 13: an order for 34.7 was moved to the
+    # nearest gap, 35.0, which left a 2.6 s shot and the check failed the round). So: the nearest gap that leaves 3 s on
+    # both sides, and if there is none the order is refused here, before anything is rendered.
+    in_ = next((s for s in shots if s["t0"] <= t_ < s["t1"] and "pick" not in s), None)
+    ok_ = [g_ for g_ in (gaps_ or [t_]) if in_ and g_ - in_["t0"] >= 3.0 and in_["t1"] - g_ >= 3.0]
+    if not ok_:
+        print("PLAN no shot could be started at %.2f s: one of the two parts would be under 3 s" % t_, flush=True); continue
+    at_ = round(min(ok_, key=lambda g_: abs(g_ - t_)), 2)
+    for i_, s in enumerate(shots):
+        if s is in_:
+            new_ = dict(s, t0=at_, size=v_[6:], why="new shot asked"); new_.pop("join", None); new_.pop("join_refused", None)
+            s["t1"] = at_; shots.insert(i_ + 1, new_)
+            print("PLAN a new %s shot starts at %.2f s (asked)" % (v_[6:], at_), flush=True); break
+    else: print("PLAN no shot could be started at %.2f s: it is within a second of a change of shot" % t_, flush=True)
 # A change of shot that changes nothing (same camera, same size, nothing cut between) reads as a glitch. Seen Dec 11:
 # a size the review asked for made two wide camera 2 shots in a row, and the reviewers then flagged the cut between them.
 _one = []

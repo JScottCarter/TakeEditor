@@ -42,7 +42,7 @@ namespace TakeEditorApp
         readonly Dictionary<string, string> state = new Dictionary<string, string>();
         ComboBox takeBox, lookBox; RadioButton modeMake, modeReview, modeFix, modeAll; TextBlock fixNote; CheckBox wideBox, tallBox, deepBox, pausesBox;
         TextBlock status, takeNote; ProgressBar bar; TextBox log; WrapPanel results;
-        Button makeBtn, stopBtn, wideBtn, tallBtn, folderBtn, checkBtn, fixedBtn, notesBtn, exportBtn, brollBtn;
+        Button makeBtn, stopBtn, wideBtn, tallBtn, folderBtn, checkBtn, fixedBtn, notesBtn, exportBtn, brollBtn, musicBtn;
         Process proc, reviewProc; readonly StringBuilder output = new StringBuilder(); readonly List<string> aiLines = new List<string>();
         string take, resultDir, lastStep = "", stepText = "", runMode = "", madeShapes = "", madeExtra = ""; int stepN, stepCount; bool finished, stopped; DateTime began;
         System.Windows.Threading.DispatcherTimer clock;
@@ -122,7 +122,9 @@ namespace TakeEditorApp
             exportBtn.ToolTip = "Writes the cut as a timeline for DaVinci Resolve, Premiere, Final Cut, Kdenlive or Shotcut, with the sound as WAV files.";
             brollBtn = Btn("Add pictures (b-roll)", false, Broll);
             brollBtn.ToolTip = "An expert reads the captions and names moments for a picture. Free libraries are searched (public domain only). You choose from a list; nothing is added until you approve. The pictures you approve fill the frame while you carry on in a circle.";
-            foreach (var b in new[] { wideBtn, tallBtn, folderBtn, checkBtn, notesBtn, fixedBtn, exportBtn, brollBtn }) results.Children.Add(b);
+            musicBtn = Btn("Add music", false, Music);
+            musicBtn.ToolTip = "A mixer reads the captions and the list of tracks in your Video Music folder and suggests where music would help. You play and tick what you want; nothing is added until you approve. Only tracks with a licence note beside them are ever used.";
+            foreach (var b in new[] { wideBtn, tallBtn, folderBtn, checkBtn, notesBtn, fixedBtn, exportBtn, brollBtn, musicBtn }) results.Children.Add(b);
             root.Children.Add(results);
             log = new TextBox { IsReadOnly = true, Background = Panel, Foreground = Dim, BorderThickness = new Thickness(0), FontFamily = new FontFamily("Consolas"), FontSize = 12,
                 Height = 150, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.NoWrap,
@@ -368,6 +370,7 @@ namespace TakeEditorApp
             notesBtn.Visibility = on && ReviewRound() != null ? Visibility.Visible : Visibility.Collapsed;
             exportBtn.Visibility = w || t ? Visibility.Visible : Visibility.Collapsed;
             brollBtn.Visibility = w || t ? Visibility.Visible : Visibility.Collapsed;
+            musicBtn.Visibility = w || t ? Visibility.Visible : Visibility.Collapsed;
         }
 
         // ------------------------------------------------------------------ the result buttons
@@ -475,6 +478,53 @@ namespace TakeEditorApp
                 p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine();
             }
             catch (Exception ex) { brollBtn.IsEnabled = true; status.Foreground = Coral; status.Text = "Could not start: " + ex.Message; }
+        }
+
+        // Music: the mixer's suggestions from the owner's own folder, a list to approve, then a new video beside this one.
+        void Music()
+        {
+            if (resultDir == null || python == null) return;
+            string dir = resultDir, video = Base() + (File.Exists(Out("_16x9")) ? "_16x9" : "_9x16");
+            bool have = File.Exists(System.IO.Path.Combine(dir, "music", "music.json")), again = false;
+            if (have)
+            {
+                var r = MessageBox.Show(this, "Music was already suggested for this video.\n\nYes: open that list again (nothing is sent anywhere).\nNo: ask the mixer again.", "Add music", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes);
+                if (r == MessageBoxResult.Cancel) return;
+                again = r == MessageBoxResult.Yes;
+            }
+            if (!again && MessageBox.Show(this, "To suggest music, the captions of this video and the names, folders and lengths of the tracks in your Video Music folder (text only: no sound, no picture) go to your AI.\n\nNothing is added to the video until you approve it in the list.\n\nSend the captions?", "Send to your AI?", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            { status.Foreground = Dim; status.Text = "Nothing was sent. No music was suggested."; return; }
+            musicBtn.IsEnabled = false; status.Foreground = Gold; status.Text = again ? "Opening the list of music..." : "A mixer is reading the captions and your track list (under a minute)...";
+            var psi = new ProcessStartInfo(python, "-u " + Q(System.IO.Path.Combine(here, "music_run.py")) + " " + Q(dir) + " --video " + Q(video) + (again ? " --again" : " --yes"))
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = here, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            var sb = new StringBuilder();
+            try
+            {
+                var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                DataReceivedEventHandler line = (s, e) =>
+                {
+                    if (e.Data == null) return;
+                    lock (sb) sb.AppendLine(e.Data);
+                    if (e.Data.StartsWith("MUSIC ")) { string t = e.Data.Substring(6); Dispatcher.BeginInvoke((Action)(() => { status.Foreground = Gold; status.Text = char.ToUpper(t[0]) + t.Substring(1); })); }
+                };
+                p.OutputDataReceived += line; p.ErrorDataReceived += line;
+                p.Exited += (s, e) => Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    musicBtn.IsEnabled = true; string all; lock (sb) all = sb.ToString().Trim();
+                    string made = System.IO.Path.Combine(dir, (File.Exists(System.IO.Path.Combine(dir, video + "_broll_music.mp4")) ? video + "_broll_music.mp4" : video + "_music.mp4"));
+                    if (all.Contains("MUSIC wrote") && File.Exists(made))
+                    {
+                        status.Foreground = Green; status.Text = "Made " + System.IO.Path.GetFileName(made) + " beside your video (the folder is open now). Your video itself is unchanged. MUSIC_CREDITS.txt lists the tracks and their licences.";
+                        if (test.Count == 0) Process.Start("explorer.exe", "/select,\"" + made + "\"");
+                    }
+                    else if (all.Contains("nothing was approved") || all.Contains("Nothing approved")) { status.Foreground = Dim; status.Text = "No music was approved, so the video stays as it is."; }
+                    else { status.Foreground = Coral; var last = all.Split('\n').Select(x => x.Trim()).LastOrDefault(x => x.Length > 0) ?? "no reason given"; status.Text = last.StartsWith("MUSIC ") ? char.ToUpper(last[6]) + last.Substring(7) : "No video with music was made. " + last; }
+                    log.Visibility = Visibility.Visible; log.Text = all;
+                }));
+                p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine();
+            }
+            catch (Exception ex) { musicBtn.IsEnabled = true; status.Foreground = Coral; status.Text = "Could not start: " + ex.Message; }
         }
 
         void Export()
