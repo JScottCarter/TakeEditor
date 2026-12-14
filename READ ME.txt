@@ -323,7 +323,14 @@ EDIT AND REVIEW IN ONE GO (Edit Take (with review).bat, or agent_edit.py --ai <p
   PC), Model (Sonnet, Opus, Haiku; a typed name and address for the third choice), and a tick box for each of the
   six reviewers. Change one and the window works out again what would be sent. Untick a reviewer to leave it out.
   The choices are saved in editor_settings.json (below) and the fix loop uses the same ones. No key is ever asked for.
-  Settings, so you need not type them: editor_settings.json in the editor's folder or beside the takes folder (copy
+  SETTINGS WINDOW (settings_window.ps1): the "Settings" button at the top right of the Take Editor. Your AI and its
+  model (or No AI), a tick box per reviewer, the most fix rounds, the most one review may send, the gate's second
+  look, the music folder (Choose, Open it, Make its folders) and whether pictures that must be credited are offered.
+  Save writes editor_settings.json; nothing else in that file is touched. Nobody has to edit the file by hand.
+  In the Take Editor, "More for this take" holds the two things that belong to one take, not to the settings: a voice
+  track you fixed in another program (it replaces --voice) and a line you read again later (a pickup: where the bad
+  line starts and ends, and the new recording; it replaces --pickup).
+  The file itself, for those who want it: editor_settings.json in the editor's folder or beside the takes folder (copy
   editor_settings.example.json): ai (off, claude_code, anthropic_api, openai_api, command), ai_model, ai_url,
   ai_command, ai_tier (text or pictures), ai_experts, ai_rounds, rounds, token_budget. No key ever goes in it.
   "ai": "off" means no AI anywhere: the loop uses none, and Review Edit (AI).bat says so and sends nothing.

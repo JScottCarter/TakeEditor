@@ -43,6 +43,7 @@ namespace TakeEditorApp
         ComboBox takeBox, lookBox; RadioButton modeMake, modeReview, modeFix, modeAll; TextBlock fixNote; CheckBox wideBox, tallBox, deepBox, pausesBox;
         TextBlock status, takeNote; ProgressBar bar; TextBox log; WrapPanel results;
         Button makeBtn, stopBtn, wideBtn, tallBtn, folderBtn, checkBtn, fixedBtn, notesBtn, exportBtn, brollBtn, musicBtn;
+        string voiceFile, pickFile; TextBlock voiceNote, pickNote; TextBox pickFrom, pickTo; Expander moreBox;
         Process proc, reviewProc; readonly StringBuilder output = new StringBuilder(); readonly List<string> aiLines = new List<string>();
         string take, resultDir, lastStep = "", stepText = "", runMode = "", madeShapes = "", madeExtra = ""; int stepN, stepCount; bool finished, stopped; DateTime began;
         System.Windows.Threading.DispatcherTimer clock;
@@ -60,7 +61,12 @@ namespace TakeEditorApp
             WindowStartupLocation = WindowStartupLocation.CenterScreen; FontFamily = new FontFamily("Segoe UI");
             var area = SystemParameters.WorkArea; if (Height > area.Height - 20) Height = area.Height - 20;
             var root = new StackPanel { Margin = new Thickness(24, 18, 24, 18) };
-            root.Children.Add(new TextBlock { Text = "Take Editor", Foreground = Ink, FontSize = 24, FontWeight = FontWeights.Bold });
+            var head = new DockPanel();
+            var setBtn = Btn("Settings", false, Settings); setBtn.Margin = new Thickness(8, 4, 0, 0); setBtn.VerticalAlignment = VerticalAlignment.Top; DockPanel.SetDock(setBtn, Dock.Right);
+            setBtn.ToolTip = "Your AI and its model, which reviewers run, how many fix rounds, the music folder, and which pictures may be offered.";
+            head.Children.Add(setBtn);
+            head.Children.Add(new TextBlock { Text = "Take Editor", Foreground = Ink, FontSize = 24, FontWeight = FontWeights.Bold });
+            root.Children.Add(head);
             root.Children.Add(new TextBlock { Foreground = Dim, FontSize = 14, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 16),
                 Text = "Pick a take. I cut off the start and the end, follow your face with wide and close shots, apply your look, master the sound and add captions." });
 
@@ -105,6 +111,37 @@ namespace TakeEditorApp
             root.Children.Add(modeMake); root.Children.Add(modeReview); root.Children.Add(modeFix); root.Children.Add(modeAll);
             root.Children.Add(cols);
 
+            // ---- more for this take: a voice fixed in another program, a line read again
+            var more = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            more.Children.Add(Label("A voice track you fixed in another program"));
+            voiceNote = new TextBlock { Foreground = Dim, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
+            more.Children.Add(voiceNote);
+            var vrow = new WrapPanel();
+            vrow.Children.Add(Btn("Choose the fixed voice...", false, () => { string f = PickFile("Sound files|*.wav;*.flac;*.mp3;*.m4a|All files|*.*", "Choose the voice track you fixed"); if (f != null) { voiceFile = f; ShowMore(); } }));
+            vrow.Children.Add(Btn("Use the editor's own sound", false, () => { voiceFile = null; ShowMore(); }));
+            more.Children.Add(vrow);
+            more.Children.Add(new TextBlock { Height = 8 });
+            more.Children.Add(Label("A line you read again later (pickup)"));
+            pickNote = new TextBlock { Foreground = Dim, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
+            more.Children.Add(pickNote);
+            var prow = new WrapPanel();
+            pickFrom = new TextBox { Width = 64, FontSize = 14, Margin = new Thickness(6, 0, 6, 6), VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Where the bad line starts in the take, as minutes:seconds (1:07) or seconds (67)." };
+            pickTo = new TextBox { Width = 64, FontSize = 14, Margin = new Thickness(6, 0, 6, 6), VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Where the bad line ends in the take, as minutes:seconds (1:15) or seconds (75)." };
+            prow.Children.Add(new TextBlock { Text = "Replace the take from", Foreground = Ink, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) });
+            prow.Children.Add(pickFrom);
+            prow.Children.Add(new TextBlock { Text = "to", Foreground = Ink, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) });
+            prow.Children.Add(pickTo);
+            prow.Children.Add(Btn("Choose the new recording...", false, () => { string f = PickFile("Video takes|*.mp4;*.mov;*.mkv|All files|*.*", "Choose the recording of the line read again"); if (f != null) { pickFile = f; ShowMore(); } }));
+            prow.Children.Add(Btn("No pickup", false, () => { pickFile = null; pickFrom.Text = ""; pickTo.Text = ""; ShowMore(); }));
+            more.Children.Add(prow);
+            moreBox = new Expander { Margin = new Thickness(0, 12, 0, 0), Foreground = Ink, Content = more,
+                Header = new TextBlock { Text = "More for this take: a voice fixed in another program, a line read again", Foreground = Ink, FontSize = 14 } };
+            root.Children.Add(moreBox);
+            if (test.ContainsKey("voice")) voiceFile = test["voice"];
+            if (test.ContainsKey("pickup")) { var pp = test["pickup"].Split('|'); if (pp.Length == 3) { pickFrom.Text = pp[0]; pickTo.Text = pp[1]; pickFile = pp[2]; } }
+            if (test.ContainsKey("more")) moreBox.IsExpanded = true;
+            ShowMore();
+
             // ---- go, progress, results
             status = new TextBlock { Foreground = Dim, FontSize = 15, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 18, 0, 6) };
             bar = new ProgressBar { Height = 8, Minimum = 0, Maximum = 5, Visibility = Visibility.Collapsed, Foreground = Coral, Background = Panel, BorderThickness = new Thickness(0) };
@@ -133,7 +170,7 @@ namespace TakeEditorApp
             Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
             FillTakes(test.ContainsKey("take") ? test["take"] : startTake.Length > 0 && File.Exists(startTake) ? System.IO.Path.GetFullPath(startTake) : Get("take", ""));
-            takeBox.SelectionChanged += (s, e) => { LookForTake(); ShowExisting(); };
+            takeBox.SelectionChanged += (s, e) => { voiceFile = null; pickFile = null; pickFrom.Text = ""; pickTo.Text = ""; ShowMore(); LookForTake(); ShowExisting(); };
             LookForTake();
             foreach (var r in new[] { modeMake, modeReview, modeFix, modeAll }) r.Checked += (s, e) => ShowExisting();
             Closing += (s, e) =>
@@ -263,6 +300,59 @@ namespace TakeEditorApp
                 if (!string.IsNullOrEmpty(select) && string.Equals(f.FullName, select, StringComparison.OrdinalIgnoreCase)) takeBox.SelectedItem = it;
             }
             if (takeBox.SelectedItem == null && takeBox.Items.Count > 0) takeBox.SelectedIndex = 0;
+        }
+        string PickFile(string filter, string title)
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog { Filter = filter, Title = title };
+            string cur = Take(); try { dlg.InitialDirectory = cur != null ? System.IO.Path.GetDirectoryName(cur) : TakesRoot(); } catch { }
+            return dlg.ShowDialog(this) == true ? dlg.FileName : null;
+        }
+        void ShowMore()
+        {
+            voiceNote.Text = voiceFile != null ? "Using: " + voiceFile + "\nIt is used as it is, and it must be the same length as the cut."
+                : "None: the editor masters the voice itself. To fix it elsewhere: make the video once, click \"Send it to another editor\", fix the voice_raw WAV there, save it at the same length, then choose it here and make the video again.";
+            pickNote.Text = pickFile != null ? "New recording: " + pickFile + "\nThe same words are found in it. Give the start and the end of the bad line in the take."
+                : "None. To replace a line you flubbed: record only that line again, then give where the bad line starts and ends in the take and choose the new recording.";
+            voiceNote.Foreground = voiceFile != null ? Gold : Dim; pickNote.Foreground = pickFile != null ? Gold : Dim;
+            if (voiceFile != null || pickFile != null) moreBox.IsExpanded = true;
+        }
+        static double Clock(string t)
+        {
+            // "1:07.5" or "67.5" -> seconds; -1 when it is neither
+            t = (t ?? "").Trim().Replace(',', '.'); double m = 0, s; var p = t.Split(':');
+            if (p.Length > 2 || t.Length == 0) return -1;
+            if (p.Length == 2 && !double.TryParse(p[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out m)) return -1;
+            if (!double.TryParse(p[p.Length - 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out s)) return -1;
+            return m < 0 || s < 0 ? -1 : m * 60 + s;
+        }
+        // the switches for "More for this take"; null (and a line in the status) when what was typed cannot be used
+        string MoreArgs()
+        {
+            string a = "";
+            if (voiceFile != null)
+            {
+                if (!File.Exists(voiceFile)) { status.Foreground = Coral; status.Text = "The fixed voice track is not there any more: " + voiceFile; return null; }
+                a += " --voice " + Q(voiceFile);
+            }
+            if (pickFile != null)
+            {
+                double t0 = Clock(pickFrom.Text), t1 = Clock(pickTo.Text);
+                if (!File.Exists(pickFile)) { status.Foreground = Coral; status.Text = "The new recording is not there any more: " + pickFile; return null; }
+                if (t0 < 0 || t1 < 0 || t1 - t0 < 0.5)
+                { moreBox.IsExpanded = true; status.Foreground = Coral; status.Text = "For the line read again, give where the bad line starts and ends in the take, for example 1:07 and 1:15. The end must be after the start."; return null; }
+                a += " --pickup " + Q(t0.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "-" + t1.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "=" + pickFile);
+            }
+            return a;
+        }
+        void Settings()
+        {
+            string beside = ""; try { string t = Take(); if (t != null) beside = System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(t)); } catch { }
+            try
+            {
+                Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(System.IO.Path.Combine(here, "settings_window.ps1"))
+                    + (string.IsNullOrEmpty(beside) ? "" : " -Beside " + Q(beside))) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = here });
+            }
+            catch (Exception ex) { status.Foreground = Coral; status.Text = "The settings window could not be opened: " + ex.Message; }
         }
         void Browse()
         {
@@ -583,6 +673,8 @@ namespace TakeEditorApp
             string look = LookKey();
             if (look == "" && Outside()) look = activeLook;       // "My look" picked on purpose for a recording from somewhere else
             string extra = (look == "-" ? " --no-grade" : look.Length > 0 ? " --look " + Q(look) : "") + (deepBox.IsChecked == true ? " --deep-clean" : "") + (pausesBox.IsChecked == true ? " --no-tighten" : "");
+            string moreArgs = MoreArgs(); if (moreArgs == null) return;
+            extra += moreArgs;
             string shapeList = string.Join(",", shapes), from = "";
             if (runMode == "fix")
             {
