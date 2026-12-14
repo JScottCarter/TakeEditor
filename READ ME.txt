@@ -319,6 +319,10 @@ EDIT AND REVIEW IN ONE GO (Edit Take (with review).bat, or agent_edit.py --ai <p
   It opens a window (review_window.ps1): the three steps, how far it is, exactly what would be sent and to whom,
   and a Send and a Don't send button. Nothing is sent before Send. The Teleprompter's "Review this edit" button
   opens the same window. The check's working pictures go to %LOCALAPPDATA%\TakeEditor\work, not the edit folder.
+  In the window, the box "Your AI and the reviewers": Send to (Claude Code, Anthropic API, OpenAI or a model on this
+  PC), Model (Sonnet, Opus, Haiku; a typed name and address for the third choice), and a tick box for each of the
+  six reviewers. Change one and the window works out again what would be sent. Untick a reviewer to leave it out.
+  The choices are saved in editor_settings.json (below) and the fix loop uses the same ones. No key is ever asked for.
   Settings, so you need not type them: editor_settings.json in the editor's folder or beside the takes folder (copy
   editor_settings.example.json): ai (off, claude_code, anthropic_api, openai_api, command), ai_model, ai_url,
   ai_command, ai_tier (text or pictures), ai_experts, ai_rounds, rounds, token_budget. No key ever goes in it.
